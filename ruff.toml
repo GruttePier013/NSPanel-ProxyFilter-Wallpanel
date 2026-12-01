@@ -1,0 +1,12 @@
+# Lint settings for CI (`ruff check .`).
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "ASYNC"]
+ignore = [
+  "E501",      # long log/help strings are easier to read on one line
+  "B023",      # the closures in report() are called inside the same loop iteration
+  "ASYNC230",  # small config files (settings, exclude file, UI page) are read directly;
+  "ASYNC240",  # the large dashboard/registry files are read in a worker thread
+]

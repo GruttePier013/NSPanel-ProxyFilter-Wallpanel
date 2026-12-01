@@ -233,6 +233,7 @@ python3 assets/make_logos.py     # re-render icon.png and logo.png (needs playwr
 
 Every release raises `version` in `proxyfilter_wallpanel/config.yaml`, `VERSION` in the script and the
 top `## [x.y.z]` entry of `proxyfilter_wallpanel/CHANGELOG.md`; the tests and CI check that they match.
+Changes that are merged but not released yet go under `## [Unreleased]`; rename that heading when releasing.
 Without a new version number Home Assistant offers no update. The history of the add-on is described in
 the changelog only.
 

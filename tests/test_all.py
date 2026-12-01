@@ -131,7 +131,7 @@ async def collect(token, wait=1.0):
         while asyncio.get_event_loop().time() < t_end:
             try:
                 m = await ws.receive(timeout=0.3)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
             if m.type != aiohttp.WSMsgType.TEXT:
                 break
@@ -209,6 +209,9 @@ async def main():
     check(al("sensor.example_kitchen_temp") and "device" in al.explain("sensor.example_kitchen_temp")[1],
           "entities of a device used on the dashboard are protected")
     check("sensor.example_wild_" not in al.exact, "a wildcard on the dashboard does not leave a fake entity behind")
+    check(al.read() is None, "read() reports no change while no watched file changed")
+    st = al.read(force=True)
+    check(st is not None and al.commit(st) is False, "read() in a worker thread + commit() gives the same filter")
     check(al("sensor.example_wild_anything") and "wildcard" in al.explain("sensor.example_wild_anything")[1],
           "dashboard wildcards (auto-entities) protect matching entities")
     check(not al("sensor.climate_office_pm25") and "exclude pattern sensor.climate_*" in al.explain("sensor.climate_office_pm25")[1],
@@ -224,7 +227,7 @@ async def main():
     import re as _re
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cfgv = _re.search(r'^version: "([^"]+)"', open(os.path.join(root, "proxyfilter_wallpanel", "config.yaml")).read(), _re.M).group(1)
-    topv = _re.search(r"^## \[([^\]]+)\]", open(os.path.join(root, "proxyfilter_wallpanel", "CHANGELOG.md")).read(), _re.M).group(1)
+    topv = _re.search(r"^## \[(?!Unreleased\])([^\]]+)\]", open(os.path.join(root, "proxyfilter_wallpanel", "CHANGELOG.md")).read(), _re.M).group(1)
     check(cfgv == wf.VERSION == topv, f"version consistent: config.yaml {cfgv}, script {wf.VERSION}, changelog {topv}")
     check_no_personal_data(root)
 
@@ -321,13 +324,15 @@ async def main():
         ev_count, last_state = 0, None
         async with aiohttp.ClientSession() as s3:
             ws = await s3.ws_connect(f"http://127.0.0.1:{PROXY}/api/websocket")
-            await ws.receive_json(); await ws.send_json({"type": "auth", "access_token": "tok-panel"}); await ws.receive_json()
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": "tok-panel"})
+            await ws.receive_json()
             await ws.send_json({"id": 3, "type": "subscribe_entities"})
             t_end = asyncio.get_event_loop().time() + 3.5
             while asyncio.get_event_loop().time() < t_end:
                 try:
                     mm = await ws.receive(timeout=0.5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
                 if mm.type != aiohttp.WSMsgType.TEXT:
                     break
@@ -388,7 +393,9 @@ async def main():
         # an exclude change reconnects a filtered panel
         async with aiohttp.ClientSession() as s2:
             ws = await s2.ws_connect(f"http://127.0.0.1:{PROXY}/api/websocket")
-            await ws.receive_json(); await ws.send_json({"type": "auth", "access_token": "tok-panel"}); await ws.receive_json()
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": "tok-panel"})
+            await ws.receive_json()
             await ws.send_json({"id": 3, "type": "subscribe_entities"})
             await asyncio.sleep(0.4)
             await jpost(s, "api/exclude", {"text": "sensor.example_meter_*\n"})
@@ -399,7 +406,8 @@ async def main():
                     closed = True
                     break
             check(closed and ws.close_code == 1012, f"filtered panel is told to reconnect after a filter change (closed={closed} code={ws.close_code} type={m.type})")
-            if not closed: print("DEBUG", [l for l in LOG.getvalue().splitlines() if "filter changed" in l or "ws user" in l][-6:], file=REAL_OUT)
+            if not closed:
+                print("DEBUG", [ln for ln in LOG.getvalue().splitlines() if "filter changed" in ln or "ws user" in ln][-6:], file=REAL_OUT)
         async with s.get(f"http://127.0.0.1:{PROXY}/__health") as r:
             check(r.status == 200 and await r.json() == {"status": "ok"}, "health endpoint reveals nothing but ok")
 
@@ -415,7 +423,7 @@ async def main():
         async with s.get(f"http://127.0.0.1:{PROXY}/%0a%1b[31mFAKE%20LINE%0a", params={"code": "SECRET"}) as r:
             pass
         await asyncio.sleep(0.2)
-        check(not any(l.startswith("FAKE") or "\x1b[31m" in l for l in LOG.getvalue().splitlines()),
+        check(not any(ln.startswith("FAKE") or "\x1b[31m" in ln for ln in LOG.getvalue().splitlines()),
               "control characters in URLs cannot forge log lines")
         check("SECRET" not in LOG.getvalue(), "query strings are never logged")
         ws = await s.ws_connect(f"http://127.0.0.1:{PROXY}/api/websocket")
@@ -469,7 +477,8 @@ async def scenarios():
         return wf.parse_args(["--upstream", f"http://127.0.0.1:{MOCK}", "--config-dir", cfg, "--data-dir", tmp + "/d",
                               "--listen", f"127.0.0.1:{PROXY}", "--ui-listen", f"127.0.0.1:{UI}", *extra])
     STRICT["v"] = True
-    LOG.truncate(0); LOG.seek(0)
+    LOG.truncate(0)
+    LOG.seek(0)
     runners, app = await wf.start_servers(argv())
     await asyncio.sleep(0.5)
     async with aiohttp.ClientSession() as s:
@@ -497,7 +506,6 @@ async def scenarios():
     for r in runners:
         await r.cleanup()
     # option handling: exclude file must stay inside the add-on config folder
-    import types
     od = os.path.join(tmp, "opts.json")
     ns = wf.parse_args(["--upstream", "http://x", "--exclude-dir", tmp])
     json.dump({"exclude_file": "../etc/x.txt"}, open(od, "w"))
