@@ -229,9 +229,14 @@ They update often and are needed whole; keep them off the wall-panel dashboard.
 pip install aiohttp
 python3 tests/test_all.py        # end-to-end and security tests against a mock Home Assistant
 python3 assets/make_logos.py     # re-render icon.png and logo.png (needs playwright)
+ruff check .                     # lint (settings in ruff.toml)
 ```
 
-Every release raises `version` in `proxyfilter_wallpanel/config.yaml`, `VERSION` in the script and the
+The code is the `proxyfilter` package in `proxyfilter_wallpanel/app/` (one module per subject, listed in
+`proxyfilter/__init__.py`); `app/proxyfilter_wallpanel.py` only starts it. CI also builds the add-on image for amd64
+and aarch64 on the Home Assistant base images and runs the tests against aiohttp 3.8, 3.9 and the latest release.
+
+Every release raises `version` in `proxyfilter_wallpanel/config.yaml`, `VERSION` in `app/proxyfilter/const.py` and the
 top `## [x.y.z]` entry of `proxyfilter_wallpanel/CHANGELOG.md`; the tests and CI check that they match.
 Changes that are merged but not released yet go under `## [Unreleased]`; rename that heading when releasing.
 Without a new version number Home Assistant offers no update. The history of the add-on is described in

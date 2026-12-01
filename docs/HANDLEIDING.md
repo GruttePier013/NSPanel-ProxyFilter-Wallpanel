@@ -101,7 +101,11 @@ Gebruik je een kioskbrowser of fotolijst-app, zet de start-URL dan op
 
 1. entiteit-id's die in het dashboard staan;
 2. jokertekens in het dashboard, zoals filters van `auto-entities`;
-3. alle entiteiten van een **apparaat** of **gebied** waar het dashboard naar verwijst.
+3. alle entiteiten van een **apparaat** of **gebied** waar het dashboard naar verwijst;
+4. filters van `auto-entities` op **domein** (`domain: light`) en **integratie** (`integration: hue`).
+
+Filters die van waarden tijdens gebruik afhangen (state, attributes, name, label, regex, template) kan de add-on niet
+vooraf kennen; daarvoor krijg je een oranje waarschuwing.
 
 Voorbeeld: met `sensor.climate_*` in de lijst wordt `sensor.climate_office_*` geblokkeerd, maar blijft
 `sensor.climate_living_*` zichtbaar als het dashboard die gebruikt.
@@ -127,7 +131,7 @@ Alles heeft een goede standaardwaarde. Dashboards, filterbereik en gebruikers ki
 | `mode` | `exclude` | `exclude`, of `include` (alleen dashboard-entiteiten, streng) |
 | `exclude_file` | `proxyfilter_exclude.txt` | pad in de eigen configuratiemap (`.txt` of `.list`) |
 | `max_connections` | `20` | maximaal aantal gelijktijdige websocket-verbindingen |
-| `local_only` | `true` | verbindingen vanaf publieke IP-adressen weigeren |
+| `local_only` | `true` | verbindingen vanaf publieke internetadressen weigeren; privé-, link-local- en CGNAT/Tailscale-adressen (`100.64.0.0/10`) mogen wel |
 | `trusted_proxies` | leeg | een reverse proxy die *vóór* deze add-on staat |
 | `heavy_per_minute` | `20` | updates per minuut waarboven een dashboard-entiteit een waarschuwing geeft |
 | `top` | `25` | regels per lijst in de lograpporten (0 = geen) |
@@ -140,6 +144,10 @@ De gefilterde poort is **8124**. Een andere poort stel je in onder *Netwerk* op 
 **Self-test:** de web-UI heeft een kaart *Self-test* (draait ook bij het starten): Home Assistant
 bereikbaar, mappen leesbaar en schrijfbaar, dashboards gevonden, uitsluitlijst bruikbaar. Druk op
 *Run again* nadat je iets hebt opgelost.
+
+**Monitoring:** de kaart *Monitoring* laat zien wat de add-on zelf kost en hoe stabiel de verbindingen zijn:
+reactietijd van Home Assistant, geheugen en CPU van de add-on, doorgestuurde en verwijderde updates, afgeremde updates
+en verbroken verbindingen per oorzaak.
 
 ## 10. Echte client-adressen en bans
 
@@ -154,7 +162,9 @@ http:
 ```
 
 en herstart Home Assistant. De add-on controleert dit bij het starten en elke minuut, tot het werkt.
-Een `X-Forwarded-For` die een client zelf meestuurt, wordt altijd vervangen door het echte adres.
+Een `X-Forwarded-For` die een client zelf meestuurt, wordt altijd vervangen door het echte adres. Staat er een
+proxy vóór de add-on (`trusted_proxies`), dan wordt de header van rechts gelezen: het eerste adres dat geen
+vertrouwde proxy is, geldt als client; wat daar links van staat wordt genegeerd.
 
 ## 11. Privacy en beveiliging
 

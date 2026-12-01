@@ -21,8 +21,9 @@ reveal more than Home Assistant would send to that user anyway.
 
 | Threat | Mitigation |
 |---|---|
-| Internet-exposed port 8124 (port-forward, UPnP) | `local_only` refuses public addresses; docs forbid port-forwarding |
-| Client forges `X-Forwarded-For` to bypass bans / "local only" users / trusted networks | client forwarding headers are always stripped; address replaced by the verified one; `trusted_proxies` explicit opt-in |
+| Internet-exposed port 8124 (port-forward, UPnP) | `local_only` refuses every public internet address (`ipaddress.is_global`; IPv4-mapped IPv6 judged by its IPv4 part); docs forbid port-forwarding |
+| Add-on reads more of the Home Assistant configuration than it needs | AppArmor profile: only `.storage` of the config is readable (`secrets.yaml` is not) |
+| Client forges `X-Forwarded-For` to bypass bans / "local only" users / trusted networks | client forwarding headers are always stripped; address replaced by the verified one; `trusted_proxies` explicit opt-in, and its header is read from the right (trusted hops skipped, everything left of the first untrusted address dropped) |
 | Memory exhaustion by big uploads/messages | request bodies streamed; client websocket messages ≤ 16 MB |
 | Failed-login bans provoked via the add-on | user lookup only after HA accepted the token; real client IP forwarded when HA supports it |
 | Web UI changes what is filtered | Only reachable through Home Assistant ingress (admins); JSON-only POSTs, strict validation and limits; writes only the exclude file and the add-on's private settings |

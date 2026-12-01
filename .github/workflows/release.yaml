@@ -4,7 +4,7 @@
 # - One click: Actions -> Release -> Run workflow (same steps; fails if the tag already exists).
 # - A release published by hand in the GitHub UI gets the same assets attached.
 #
-# The version must match in config.yaml, VERSION in the script and the top '## [x.y.z]' entry of CHANGELOG.md
+# The version must match in config.yaml, VERSION in app/proxyfilter/const.py and the top '## [x.y.z]' entry of CHANGELOG.md
 # (a '## [Unreleased]' section above it is skipped: rename it to the new version when you release); the release
 # text is that version's section of CHANGELOG.md. The tests run on exactly the code that is released.
 # Assets: proxyfilter_wallpanel.zip (the add-on folder) and proxyfilter_wallpanel.zip.sha256.
@@ -49,7 +49,7 @@ jobs:
         id: version
         run: |
           version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$ADDON/config.yaml")
-          script=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ADDON/app/$ADDON.py")
+          script=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ADDON/app/proxyfilter/const.py")
           changelog=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' "$ADDON/CHANGELOG.md" | grep -vx Unreleased | head -n 1)
           echo "config.yaml=$version script=$script changelog=$changelog"
           if [ -z "$version" ] || [ "$version" != "$script" ] || [ "$version" != "$changelog" ]; then

@@ -38,16 +38,70 @@ jobs:
         run: sudo apparmor_parser --skip-kernel-load --skip-cache --debug proxyfilter_wallpanel/apparmor.txt > /dev/null
 
   test:
-    name: Tests (Python ${{ matrix.python }})
+    # The plain "Tests (Python 3.12)" job (latest aiohttp) is a required check in the ruleset: keep that name.
+    name: Tests (Python ${{ matrix.python }}${{ matrix.aiohttp && format(', aiohttp {0}', matrix.aiohttp) || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        include:
+          - python: "3.11"
+            aiohttp: "3.8.6"        # oldest supported (Debian-based images ship 3.8)
+          - python: "3.12"
+            aiohttp: "3.9.5"        # older Alpine-based images
+          - python: "3.11"
+          - python: "3.12"
+          - python: "3.13"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install aiohttp
+      - run: pip install "aiohttp${{ matrix.aiohttp && format('=={0}', matrix.aiohttp) || '' }}"
       - run: python tests/test_all.py
+
+  docker:
+    # Builds the add-on the way the Supervisor does (BUILD_FROM = the Home Assistant base image of the
+    # architecture) and checks that it starts. amd64 also runs the full test suite inside the image, with the
+    # Python and aiohttp versions the add-on really gets.
+    name: Docker build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: aarch64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: proxyfilter_wallpanel
+          platforms: ${{ matrix.platform }}
+          build-args: BUILD_FROM=ghcr.io/home-assistant/${{ matrix.arch }}-base:latest
+          tags: proxyfilter-test:${{ matrix.arch }}
+          load: true
+      - name: Versions in the image
+        run: |
+          docker run --rm --platform ${{ matrix.platform }} --entrypoint python3 proxyfilter-test:${{ matrix.arch }} \
+            -c "import sys, aiohttp; print('Python', sys.version.split()[0], '- aiohttp', aiohttp.__version__)"
+      - name: Starts and answers the health check
+        run: |
+          docker run -d --name smoke --platform ${{ matrix.platform }} --entrypoint python3 proxyfilter-test:${{ matrix.arch }} \
+            /app/proxyfilter_wallpanel.py --upstream http://127.0.0.1:9 --config-dir /tmp --data-dir /tmp --exclude-dir /tmp
+          for i in $(seq 1 30); do
+            if docker exec smoke python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8124/__health', timeout=2).status == 200 else 1)" 2>/dev/null; then
+              echo "health OK after ${i}s"; docker logs smoke | head -5; exit 0
+            fi
+            sleep 1
+          done
+          docker logs smoke; exit 1
+      - name: Test suite inside the image
+        if: matrix.arch == 'amd64'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src --entrypoint python3 proxyfilter-test:amd64 tests/test_all.py
