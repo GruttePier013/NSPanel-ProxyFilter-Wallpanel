@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.1.0]
 
 ### Added
 - **AppArmor profile**: the add-on can only read the dashboards and registries in Home Assistant's `.storage` folder,
