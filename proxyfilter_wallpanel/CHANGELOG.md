@@ -31,8 +31,9 @@
   forwarded addresses"; a 5xx is retried later).
 
 ### Fixed
-- With aiohttp older than 3.10 (Debian-based images, older Alpine) an error while closing a connection raised a second
-  error.
+- With aiohttp 3.8 (Debian-based images) HTTP requests through the proxy failed (`auto_decompress` per request is not
+  supported there); with aiohttp older than 3.10 an error while closing a connection raised a second error. Both
+  versions are now tested in CI.
 - Background jobs that stop with an error now say so in the log instead of failing silently; a failed throttle flush no
   longer stops held updates for that connection.
 - `unsubscribe_events` from the frontend is handled: the add-on stops filtering that subscription.

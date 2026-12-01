@@ -26,7 +26,7 @@ async def http_proxy(request):
     try:
         async with app["session"].request(
                 request.method, url, headers=headers, data=body,
-                allow_redirects=False, auto_decompress=False) as r:
+                allow_redirects=False) as r:    # the session has auto_decompress=False (aiohttp 3.8 has no per-request option)
             note_ok(app, "Home Assistant connection")
             resp = web.StreamResponse(status=r.status, reason=r.reason)
             for k, v in r.headers.items():
