@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxyfilter for photo/wallpanel</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--ink:#14213d;--mute:#5b6b86;--line:#dbe2ee;--accent:#2563eb;--accent-ink:#fff;
+--ok:#16a34a;--warn:#d97706;--warn-bg:#fff4e5;--bad:#dc2626;--pill:#e8f0ff;--pill-ink:#1d4ed8;--code:#0b1220;--code-ink:#d6e4ff}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1522;--card:#16202f;--ink:#e6edf7;--mute:#93a4bf;--line:#26344a;--accent:#4d8dff;
+--accent-ink:#04122b;--ok:#4ade80;--warn:#fbbf24;--warn-bg:#3a2a0c;--bad:#f87171;--pill:#1c2f52;--pill-ink:#9cc2ff;--code:#080d16;--code-ink:#cfe0ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;gap:14px;margin:4px 0 16px}
+header svg{width:52px;height:52px;flex:none}
+h1{font-size:22px;margin:0}h1 small{font-weight:400;color:var(--mute);font-size:13px;margin-left:6px}
+header p{margin:0;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h2{font-size:16px;margin:0 0 2px}.card .sub{color:var(--mute);margin:0 0 12px;font-size:13.5px}
+.step{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-size:12px;font-weight:700;margin-right:8px}
+.pills{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid transparent;border-radius:999px;padding:5px 12px;font:inherit;cursor:pointer}
+.pill.on{background:var(--accent);color:var(--accent-ink)}
+.pill.on .x{opacity:.8;font-weight:700}
+.pill.add{background:transparent;border:1px dashed var(--accent);color:var(--pill-ink)}
+.pill.add:hover{background:var(--pill)}
+.pill.bad{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+.pill small{opacity:.75}
+.empty{color:var(--mute);font-style:italic}
+.warn{background:var(--warn-bg);border-left:4px solid var(--warn);border-radius:8px;padding:8px 12px;margin:6px 0;color:var(--ink)}
+.warn b{color:var(--warn)}
+.ok{border-left-color:var(--ok);background:transparent;border:1px solid var(--line);border-left:4px solid var(--ok)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px}
+.stat{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat b{display:block;font-size:22px}.stat span{color:var(--mute);font-size:12.5px}
+button.stat{background:var(--card);color:inherit;font:inherit;text-align:left;cursor:pointer}
+button.stat:hover,button.stat.open{border-color:var(--accent)}
+button.stat span::after{content:" \25be";color:var(--accent)}button.stat.open span::after{content:" \25b4"}
+.detail{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:10px}
+.detail .list{max-height:320px;overflow:auto;margin-top:6px}
+.detail input{background:var(--code);color:var(--code-ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:13px ui-monospace,Menlo,Consolas,monospace;min-width:200px}
+.tag{font-size:11.5px;border-radius:999px;padding:0 8px;background:var(--pill);color:var(--pill-ink);margin-left:6px}.tag.w{background:var(--warn-bg);color:var(--warn)}
+select{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font:inherit}
+textarea{width:100%;min-height:240px;background:var(--code);color:var(--code-ink);border:1px solid var(--line);border-radius:10px;
+padding:12px;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;resize:vertical}
+button.btn{background:var(--accent);color:var(--accent-ink);border:0;border-radius:9px;padding:8px 16px;font:inherit;font-weight:600;cursor:pointer}
+button.btn.sec{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.btn:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.msg{font-size:13.5px}.msg.err{color:var(--bad)}.msg.good{color:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mute);font-weight:500;font-size:12.5px}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+code{background:var(--pill);color:var(--pill-ink);border-radius:5px;padding:1px 6px;font-size:13px}
+td code{background:none;color:var(--ink);padding:0}
+.mini{font-size:12.5px;padding:2px 10px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mute)}
+.dot.on{background:var(--ok)}
+details summary{cursor:pointer;color:var(--mute)}
+details.card>summary{color:var(--ink);font-weight:600;font-size:15px}
+.block+.block{border-top:1px solid var(--line);margin-top:16px;padding-top:16px}
+.block:first-of-type{margin-top:14px}
+.block h2{margin-bottom:4px}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <svg viewBox="0 0 128 128" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f2a4a"/><stop offset="1" stop-color="#1e5aa8"/></linearGradient></defs>
+  <rect width="128" height="128" rx="28" fill="url(#g)"/><rect x="18" y="26" width="92" height="64" rx="9" fill="#0b1220" stroke="#cfe3ff" stroke-width="3"/>
+  <rect x="24" y="32" width="80" height="52" rx="5" fill="#14335c"/><rect x="30" y="38" width="34" height="18" rx="3" fill="#4da3ff"/><rect x="68" y="38" width="30" height="18" rx="3" fill="#7cc4ff" opacity=".8"/>
+  <rect x="30" y="60" width="22" height="18" rx="3" fill="#7cc4ff" opacity=".8"/><rect x="56" y="60" width="42" height="18" rx="3" fill="#4da3ff"/>
+  <circle cx="100" cy="100" r="21" fill="#22c55e" stroke="#0f2a4a" stroke-width="4"/><path d="M89 92h22l-8 10v10l-6-3v-7z" fill="#fff"/></svg>
+  <div><h1>Proxyfilter for photo/wallpanel <small>v__VERSION__</small></h1><p>Better focus of CPU and memory on the dashboards you use on this device.</p></div>
+</header>
+
+<section class="card" id="summary">
+  <div id="status-line" class="msg" style="margin:0 0 10px;font-size:15px"></div>
+  <div class="grid" id="stats"></div>
+  <div id="stat-detail" class="detail" hidden></div>
+</section>
+
+<div id="warnings"></div>
+
+<details class="card" id="setup"><summary id="setup-sum">Setup</summary>
+<div class="block">
+  <h2><span class="step">1</span>Dashboards this device uses</h2>
+  <p class="sub">Select the dashboard(s) your wall panel opens. Everything used on them always reaches the panel, so they never break. Click a dashed pill to add one.</p>
+  <div class="pills" id="dash-on"></div>
+  <div class="pills" id="dash-add"></div>
+</div>
+
+<div class="block">
+  <h2><span class="step">2</span>How is the panel recognised?</h2>
+  <p class="sub">Choose which connections get the filtered stream.</p>
+  <div class="pills" id="scope"></div>
+  <p class="sub" id="scope-help"></p>
+  <div id="users-box">
+    <div class="pills" id="user-on"></div>
+    <div class="pills" id="user-add"></div>
+  </div>
+</div>
+
+<div class="block">
+  <h2><span class="step">3</span>Connect the panel</h2>
+  <p class="sub">In the Home Assistant Companion app on the panel, set the server URL to: <code id="panel-url">http://&lt;home-assistant-ip&gt;:8124</code> and log in (as the selected user, if you chose that option).</p>
+</div>
+
+</details>
+
+<section class="card">
+  <h2>Exclude list: what the panel does not need <small id="file-name" style="font-weight:400;color:var(--mute)"></small></h2>
+  <p class="sub">One pattern per line (<code>sensor.example_*</code>). The file lives in this add-on's own config folder and is created for you; saving keeps a <code>.bak</code> copy. You can paste log lines; the entity is extracted. <b>Entities used on your selected dashboards are never blocked</b> &ndash; even when a pattern matches them.</p>
+  <textarea id="ed" spellcheck="false" aria-label="Exclude file"></textarea>
+  <div class="row"><button class="btn" id="save">Save</button><button class="btn sec" id="reload">Discard changes</button><span class="msg" id="save-msg"></span></div>
+  <div id="save-warn"></div>
+  <div id="overlaps"></div>
+  <h2 style="margin-top:16px;font-size:15px">Check an entity</h2>
+  <p class="sub">Not sure why an entity does or does not reach the panel? Type its id.</p>
+  <div class="row" style="margin-top:0"><input id="chk" placeholder="sensor.example_living_pm25" spellcheck="false" style="flex:1;min-width:220px;background:var(--code);color:var(--code-ink);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:13px ui-monospace,Menlo,Consolas,monospace"><button class="btn sec" id="chk-go">Check</button></div>
+  <div id="chk-out"></div>
+</section>
+
+<section class="card">
+  <h2>Noisiest entities still reaching the panel</h2>
+  <p class="sub">Measured while the panel is connected. Click <b>exclude</b> to add an entity to the editor above (then Save), or use a wildcard to cover a whole device.</p>
+  <div class="pills" id="wild"></div>
+  <table><thead><tr><th>Entity</th><th class="n">per min</th><th></th></tr></thead><tbody id="cand"></tbody></table>
+  <p class="empty" id="cand-empty" hidden>Nothing noisy is reaching the panel right now (or it has not been connected long enough).</p>
+</section>
+
+<section class="card">
+  <h2>Throttling: slow down busy entities <small id="thr-count" style="font-weight:400;color:var(--mute)"></small></h2>
+  <p class="sub">Entities on the dashboard always reach the panel, even when they update every second. Slow a busy one down here: updates in between are held back and merged, and the latest value is always delivered.</p>
+  <table><thead><tr><th>Entity</th><th class="n">per min from HA</th><th>Throttle</th></tr></thead><tbody id="thr-rows"></tbody></table>
+  <p class="empty" id="thr-empty" hidden>No busy entities measured yet &ndash; connect the panel and give it a few minutes, or add an entity below.</p>
+  <div class="row"><input id="thr-entity" placeholder="sensor.example_power" spellcheck="false" style="flex:1;min-width:200px;background:var(--code);color:var(--code-ink);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:13px ui-monospace,Menlo,Consolas,monospace"><select id="thr-sec"></select><button class="btn sec" id="thr-add">Add throttle</button><span class="msg" id="thr-msg"></span></div>
+</section>
+
+<details class="card" id="selftest"><summary id="st-sum">Self-test</summary>
+  <p class="sub" style="margin-top:10px">Checks run at startup: Home Assistant reachable, folders readable and writable, dashboards found.</p>
+  <ul id="st-list" style="list-style:none;padding:0;margin:6px 0"></ul>
+  <div id="st-fail" class="sub"></div>
+  <div class="row"><button class="btn sec" id="st-run" type="button">Run again</button><span class="msg" id="st-msg"></span></div>
+</details>
+
+<details class="card"><summary>What does this add-on do?</summary>
+<p class="sub" style="margin-top:10px">Home Assistant sends every state change of every entity to every open dashboard, and a weak wall panel spends its CPU on updates it never shows. This add-on sits between the panel and Home Assistant and forwards only what the panel needs; login and all other traffic pass through unchanged. Full guide: the Documentation tab of the add-on.</p></details>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let S=null, dirty=false;
+const INIT={};
+const api=(p,o)=>fetch("api/"+p,o).then(async r=>{const j=await r.json().catch(()=>({ok:false,error:"bad response"}));return {status:r.status,...j}});
+const post=(p,b)=>api(p,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)});
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+
+function pills(onBox,addBox,selected,available,label,onChange,emptyText){
+  onBox.replaceChildren();addBox.replaceChildren();
+  if(!selected.length)onBox.append(el("span","empty",emptyText));
+  for(const key of selected){
+    const a=available.find(x=>x.key===key);
+    const p=el("button","pill on"+(a&&a.ok===false?" bad":""));p.type="button";
+    p.append(el("span",null,a?a.title:key));
+    if(a&&a.note)p.append(el("small",null,a.note));
+    if(!a)p.append(el("small",null,"missing"));
+    p.append(el("span","x","\u00d7"));p.title="Remove";
+    p.onclick=()=>onChange(selected.filter(k=>k!==key));onBox.append(p);
+  }
+  for(const a of available.filter(x=>!selected.includes(x.key))){
+    const p=el("button","pill add","+ "+a.title);p.type="button";
+    if(a.note)p.append(el("small",null," "+a.note));
+    p.onclick=()=>onChange([...selected,a.key]);addBox.append(p);
+  }
+}
+async function setDash(keys){const r=await post("dashboards",{keys});if(r.ok){S=r.state;render()}else toast(r.error)}
+async function setScope(scope){const r=await post("scope",{scope});if(r.ok){S=r.state;render()}else toast(r.error)}
+async function setUsers(names){const r=await post("users",{names});if(r.ok){S=r.state;render()}else toast(r.error)}
+async function setThrottle(entity,seconds){const r=await post("throttle",{entity,seconds});if(r.ok){S=r.state;render()}else toast(r.error)}
+function toast(t){msg(t,"err")}
+
+function render(){
+  const s=S;
+  $("panel-url").textContent="http://"+location.hostname+":"+s.panel_port;
+  const w=$("warnings");w.replaceChildren();const wl0=[];
+  for(const x of s.warnings){const d=el("div","warn");d.append(el("b",null,"⚠ "),document.createTextNode(x.text));wl0.push(d)}
+  for(const h of s.heavy){const d=el("div","warn");d.append(el("b",null,"\u26a0 Heavy dashboard entity: "),document.createTextNode(h.entity+" updates "+h.rate+"\u00d7/min and always reaches the panel. Remove it from the dashboard, or slow it down: "));
+    for(const sec of [5,10,30,60]){const p=el("button","pill add mini","max 1 per "+sec+" s");p.type="button";p.onclick=()=>setThrottle(h.entity,sec);d.append(p," ")}
+    wl0.push(d)}
+  for(const t of s.throttled){const d=el("div","warn ok");d.append(el("b",null,"\u23f1 Throttled: "),document.createTextNode(t.entity+" \u2013 at most 1 update per "+t.seconds+" s (HA sends "+t.rate+"/min). "));
+    const p=el("button","pill add mini","remove");p.type="button";p.onclick=()=>setThrottle(t.entity,0);d.append(p);wl0.push(d)}
+  if(!s.warnings.length&&!s.heavy.length){const d=el("div","warn ok","✓ Setup looks good.");wl0.push(d)}
+  for(const d of wl0.slice(0,4))w.append(d);
+  if(wl0.length>4){const dt=document.createElement("details");dt.append(el("summary",null,(wl0.length-4)+" more notice(s)"));for(const d of wl0.slice(4))dt.append(d);w.append(dt)}
+  pills($("dash-on"),$("dash-add"),s.settings.dashboards,
+    s.dashboards.map(d=>({key:d.key,title:d.title,ok:d.exists,note:d.exists?"":"not saved yet"})),"dashboard",setDash,"No dashboard selected yet");
+  const sc=$("scope");sc.replaceChildren();
+  for(const [k,t] of [["port","Dedicated port (recommended)"],["users","By Home Assistant user"]]){
+    const p=el("button","pill "+(s.settings.scope===k?"on":"add"),t);p.type="button";p.onclick=()=>setScope(k);sc.append(p)}
+  $("scope-help").textContent=s.settings.scope==="port"
+    ?"Everything that connects to port "+s.panel_port+" is filtered. Only the wall panel uses this port; phones and browsers keep using Home Assistant's normal address. No tokens or user lookups are involved, which makes this the simplest and safest option. Firewall this port to the panel's IP address if you can."
+    :"Only connections that log in as the selected users are filtered, so one port can serve everybody. Create a dedicated user for the panel (Settings \u2192 People).";
+  $("users-box").hidden=s.settings.scope!=="users";
+  pills($("user-on"),$("user-add"),s.settings.users,s.users.map(u=>({key:u,title:u})),"user",setUsers,"Nobody selected \u2013 every connection is filtered");
+  const sd=s.settings.dashboards.length;
+  $("setup-sum").textContent="\u2699 Setup \u2013 "+sd+" dashboard"+(sd===1?"":"s")+" \u00b7 "+(s.settings.scope==="port"?"dedicated port":"by user")+" \u00b7 panel URL "+$("panel-url").textContent;
+  if(!INIT.setup){INIT.setup=true;$("setup").open=!(sd&&s.status.seconds_since_filtered!=null)}
+  const stl=$("st-list");stl.replaceChildren();
+  for(const c of (s.selftest&&s.selftest.checks)||[]){const li=el("li",null,(c.ok?"\u2713 ":"\u26a0 ")+c.text);if(!c.ok)li.style.color="var(--warn)";stl.append(li)}
+  if(!s.selftest)stl.append(el("li","empty","Running\u2026"));
+  const bad=((s.selftest&&s.selftest.checks)||[]).filter(c=>!c.ok).length,tot=((s.selftest&&s.selftest.checks)||[]).length;
+  const hasFail=Object.values(s.health.failures).some(v=>v.streak)||s.health.refused>0;
+  $("st-sum").textContent=(bad||hasFail?"\u26a0 ":"\u2713 ")+"Self-test \u2013 "+(!s.selftest?"running\u2026":bad?bad+" of "+tot+" checks need attention":"all "+tot+" checks OK")+(hasFail?" \u00b7 failures recorded":"");
+  if(!INIT.st&&s.selftest){INIT.st=true;$("selftest").open=!!(bad||hasFail)}
+  const hf=$("st-fail");hf.replaceChildren();
+  const fl=Object.entries(s.health.failures);
+  if(s.health.refused)hf.append(el("div",null,"\u26a0 "+s.health.refused+" connection(s) refused: limit of "+s.health.max_connections+" simultaneous connections reached."));
+  for(const [k,v] of fl)hf.append(el("div",null,(v.streak?"\u26a0 ":"\u2713 ")+k+": "+v.total+" failure(s) so far"+(v.streak?", "+v.streak+" in a row (last: "+v.last+")":", recovered")));
+  const st=s.status,box=$("stats");box.replaceChildren();
+  const add=(v,l,fn,key)=>{const d=el(fn?"button":"div","stat"+(fn&&OPEN===key?" open":""));if(fn){d.type="button";d.onclick=fn;d.title="Click to show the list"}d.append(el("b",null,v),el("span",null,l));box.append(d)};
+  add(st.in_per_min?Math.round(100*(1-st.out_per_min/st.in_per_min))+"%":"–","traffic removed");
+  add(st.in_per_min,"updates per min from HA");
+  add(st.out_per_min,"updates per min to panel");
+  add(st.filtered+" / "+st.clients,"filtered / open connections");
+  add(st.dashboard_entities,"dashboard entities",()=>toggleList("dashboard"),"dashboard");
+  add(st.exclude_patterns,"exclude patterns",()=>toggleList("exclude"),"exclude");
+  const sl=$("status-line");sl.replaceChildren();
+  const on=st.filtered>0;
+  const dot=el("span","dot"+(on?" on":""));
+  const cut=st.in_per_min?Math.round(100*(1-st.out_per_min/st.in_per_min)):null;
+  sl.append(dot,document.createTextNode((on?"A panel is connected and filtered":
+    st.seconds_since_filtered==null?"No filtered connection seen yet \u2013 point the panel to the URL in Setup":
+    (st.seconds_since_filtered<90?"Last filtered connection just now":"Last filtered connection "+Math.round(st.seconds_since_filtered/60)+" min ago"))+
+    (on&&cut!=null?" \u00b7 "+cut+"% of the updates removed ("+st.in_per_min+" \u2192 "+st.out_per_min+" per min)":"")+"."));
+  $("file-name").textContent=s.exclude.name?"("+s.exclude.name+")":"";
+  const wl=$("wild");wl.replaceChildren();
+  for(const x of s.wildcards){const p=el("button","pill add","+ "+x.pattern);p.type="button";p.append(el("small",null," "+x.entities+" entities · "+x.rate+"/min"));p.onclick=()=>addLine(x.pattern);wl.append(p)}
+  const tb=$("cand");tb.replaceChildren();
+  for(const c of s.candidates){const tr=el("tr");const td=el("td");td.append(el("code",null,c.entity));
+    const n=el("td","n",c.rate.toFixed(1));const b=el("td");const btn=el("button","pill add mini","exclude");btn.type="button";btn.onclick=()=>addLine(c.entity);b.append(btn);tr.append(td,n,b);tb.append(tr)}
+  $("cand-empty").hidden=s.candidates.length>0;
+  renderThrottle(s);
+}
+const THR_OPTS=[[0,"off"],[2,"max 1 per 2 s"],[5,"max 1 per 5 s"],[10,"max 1 per 10 s"],[30,"max 1 per 30 s"],[60,"max 1 per minute"],[300,"max 1 per 5 min"]];
+function thrSelect(value,onchange){const sel=document.createElement("select");const opts=THR_OPTS.slice();
+  if(!opts.some(o=>o[0]===value))opts.push([value,"max 1 per "+value+" s"]);
+  for(const [v,t] of opts){const o=document.createElement("option");o.value=v;o.textContent=t;if(v===value)o.selected=true;sel.append(o)}
+  sel.onchange=()=>onchange(parseInt(sel.value,10));return sel}
+function renderThrottle(s){
+  const tb=$("thr-rows");tb.replaceChildren();const seen=new Set();const rows=[];
+  for(const t of s.throttled){rows.push({entity:t.entity,rate:t.rate,seconds:t.seconds,protected:null});seen.add(t.entity)}
+  for(const b of s.busy){if(!seen.has(b.entity)){rows.push(b);seen.add(b.entity)}}
+  for(const r of rows){const tr=el("tr");const td=el("td");td.append(el("code",null,r.entity));if(r.protected)td.append(el("span","tag","dashboard"));
+    const sel=thrSelect(r.seconds||0,v=>setThrottle(r.entity,v));const tdSel=el("td");tdSel.append(sel);
+    tr.append(td,el("td","n",r.rate?r.rate:"\u2013"),tdSel);tb.append(tr)}
+  $("thr-empty").hidden=rows.length>0;
+  $("thr-count").textContent=s.throttled.length?"("+s.throttled.length+" active)":"";
+  const add=$("thr-sec");if(!add.options.length){for(const [v,t] of THR_OPTS.slice(1)){const o=document.createElement("option");o.value=v;o.textContent=t;add.append(o)}add.value="5"}}
+$("thr-add").onclick=async()=>{const e=$("thr-entity").value.trim().toLowerCase();const m=$("thr-msg");m.className="msg";m.textContent="";
+  if(!e){return}const r=await post("throttle",{entity:e,seconds:parseInt($("thr-sec").value,10)});
+  if(r.ok){S=r.state;$("thr-entity").value="";m.className="msg good";m.textContent="Throttle set for "+e+".";render()}else{m.className="msg err";m.textContent=r.error||"failed"}};
+function addLine(pat){const t=$("ed");if(t.value.split("\n").some(l=>l.split("#")[0].trim()===pat))return;
+  t.value=t.value.replace(/\n*$/,"\n")+pat+"\n";markDirty(true);t.scrollTop=t.scrollHeight;
+  msg("Added "+pat+" \u2013 press Save to apply.","")}
+let OPEN=null,LIST=null;
+async function toggleList(kind){OPEN=OPEN===kind?null:kind;LIST=null;if(OPEN)await loadList();renderList();if(S)render()}
+async function loadList(){const r=await api("list?kind="+OPEN);LIST=r.ok?r:null}
+function renderList(){const box=$("stat-detail");box.replaceChildren();box.hidden=!OPEN;if(!OPEN)return;
+  if(!LIST){box.append(el("p","empty","Loading\u2026"));return}
+  const dash=OPEN==="dashboard";
+  const head=el("div","row");head.style.marginTop="0";
+  const h=el("b",null,dash?"Entities that always reach the panel":"Exclude patterns");
+  const inp=document.createElement("input");inp.placeholder="filter\u2026";inp.spellcheck=false;
+  const ref=el("button","btn sec mini","Refresh");ref.type="button";ref.onclick=async()=>{await loadList();renderList()};
+  const cl=el("button","btn sec mini","Close");cl.type="button";cl.onclick=()=>toggleList(OPEN);
+  head.append(h,inp,ref,cl);box.append(head);
+  const sub=el("p","sub");sub.style.margin="6px 0 0";
+  sub.textContent=dash?(LIST.items.length+" found in the selected dashboards"+(LIST.known_count!=null?", "+LIST.known_count+" of them exist in Home Assistant":"")+(LIST.wildcards.length?"; wildcards: "+LIST.wildcards.join(", "):"")+"."):(LIST.items.length+" patterns from the exclude file.");
+  box.append(sub);
+  const list=el("div","list");box.append(list);
+  const draw=()=>{list.replaceChildren();const q=inp.value.trim().toLowerCase();const tb=el("table");
+    for(const it of LIST.items){const name=dash?it.entity:it.pattern;if(q&&!name.toLowerCase().includes(q)&&!(it.reason||"").toLowerCase().includes(q))continue;
+      const tr=el("tr");const td=el("td");td.append(el("code",null,name));
+      if(dash){if(it.known===false)td.append(el("span","tag w","not a known entity"));td.append(el("span","tag",it.reason))}
+      else td.append(el("span","tag",it.seen+" entit"+(it.seen===1?"y":"ies")+" seen"));
+      tr.append(td,el("td","n",it.rate?it.rate+"/min":""));tb.append(tr)}
+    list.append(tb)};
+  inp.oninput=draw;draw()}
+function msg(t,cls){const m=$("save-msg");m.className="msg "+cls;m.textContent=t}
+function markDirty(v){dirty=v;$("save").disabled=!v;$("reload").disabled=!v}
+function showOverlaps(list){const box=$("overlaps");box.replaceChildren();
+  for(const o of list||[]){const d=el("div","warn ok");d.append(el("b",null,"\u2139 "),document.createTextNode(o.pattern+" also matches "+o.count+" entit"+(o.count===1?"y":"ies")+" on your dashboard(s) \u2013 these stay visible: "+o.examples.join(", ")+(o.count>o.examples.length?", \u2026":"")));box.append(d)}}
+async function loadEditor(){const r=await api("exclude");if(r.ok){$("ed").value=r.text;markDirty(false);msg("","");showOverlaps(r.overlaps)}else{$("ed").disabled=true;msg(r.error||"cannot load the exclude file","err")}}
+$("ed").addEventListener("input",()=>markDirty(true));
+$("reload").onclick=loadEditor;
+$("save").onclick=async()=>{
+  const sw=$("save-warn");sw.replaceChildren();msg("Saving\u2026","");$("save").disabled=true;
+  const r=await post("exclude",{text:$("ed").value});
+  if(r.ok){$("ed").value=r.text;markDirty(false);
+    msg("Saved \u2013 "+r.patterns+" patterns active"+(r.converted?", "+r.converted+" pasted line(s) converted":"")+(r.backup?"; backup "+r.backup:"")+".","good");
+    for(const x of r.warnings||[]){const d=el("div","warn");d.append(el("b",null,"\u26a0 "),document.createTextNode(x));sw.append(d)}
+    showOverlaps(r.overlaps);refresh();
+  }else{markDirty(true);msg(r.errors?"Not saved:":(r.error||"Not saved"),"err");for(const x of r.errors||[]){sw.append(el("div","warn",x))}}
+};
+async function check(){const v=$("chk").value.trim();const out=$("chk-out");out.replaceChildren();if(!v)return;
+  const r=await api("explain?entity="+encodeURIComponent(v));
+  const d=el("div","warn"+(r.ok&&r.passes?" ok":""),r.ok?(r.entity+" \u2192 "+r.reason):(r.error||"error"));out.append(d)}
+$("chk-go").onclick=check;$("chk").addEventListener("keydown",e=>{if(e.key==="Enter")check()});
+async function refresh(){if(document.hidden)return;const r=await api("state");
+  if(r.version){S=r;const a=document.activeElement;if(!(a&&a.tagName==="SELECT"))render()}}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
+$("st-run").onclick=async()=>{$("st-msg").textContent="running\u2026";const r=await post("selftest",{});if(r.ok){S=r.state;render();$("st-msg").textContent="done"}else $("st-msg").textContent=r.error||"failed"};
+(async()=>{await refresh();await loadEditor();setInterval(refresh,5000)})();
+</script>
+</body>
+</html>

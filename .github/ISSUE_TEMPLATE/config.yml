@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/GruttePier013/NSPanel-ProxyFilter-Wallpanel/security/advisories/new
+    about: Please report vulnerabilities privately, not as a public issue.

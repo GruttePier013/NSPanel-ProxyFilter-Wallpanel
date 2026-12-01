@@ -1,0 +1,131 @@
+# Releases with a ZIP of the add-on and its SHA-256 checksum.
+#
+# - Automatic: a push to main that raises `version` in proxyfilter_wallpanel/config.yaml creates release v<version>.
+# - One click: Actions -> Release -> Run workflow (same steps; fails if the tag already exists).
+# - A release published by hand in the GitHub UI gets the same assets attached.
+#
+# The version must match in config.yaml, VERSION in the script and the top '## [x.y.z]' entry of CHANGELOG.md; the release
+# text is that version's section of CHANGELOG.md. The tests run on exactly the code that is released.
+# Assets: proxyfilter_wallpanel.zip (the add-on folder) and proxyfilter_wallpanel.zip.sha256.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ["proxyfilter_wallpanel/config.yaml"]
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  ADDON: proxyfilter_wallpanel
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.sha }}
+
+      - name: 🔢 Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$ADDON/config.yaml")
+          script=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' "$ADDON/app/$ADDON.py")
+          changelog=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' "$ADDON/CHANGELOG.md" | head -n 1)
+          echo "config.yaml=$version script=$script changelog=$changelog"
+          if [ -z "$version" ] || [ "$version" != "$script" ] || [ "$version" != "$changelog" ]; then
+            echo "::error::Version mismatch: config.yaml '$version', script '$script', CHANGELOG.md '$changelog'"
+            exit 1
+          fi
+          tag="v$version"
+          skip=false
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::Release tag $tag does not match config.yaml version $version"
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            if [ "${{ github.event_name }}" = "push" ]; then
+              echo "::notice::Tag $tag already exists: nothing to release"
+              skip=true
+            else
+              echo "::error::Tag $tag already exists: raise the version in config.yaml first"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
+      - name: 🐍 Python
+        if: steps.version.outputs.skip != 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: 🧪 Tests
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          pip install aiohttp
+          python tests/test_all.py
+
+      - name: 📝 Release text from CHANGELOG.md
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          awk -v head="## [${{ steps.version.outputs.version }}]" '
+            index($0, head) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' "$ADDON/CHANGELOG.md" > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::No section '## [${{ steps.version.outputs.version }}]' in CHANGELOG.md"
+            exit 1
+          fi
+
+      - name: 📦 ZIP and checksum
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          git archive --format=zip -o "$ADDON.zip" HEAD "$ADDON"
+          sha256sum "$ADDON.zip" > "$ADDON.zip.sha256"
+          cat "$ADDON.zip.sha256"
+          {
+            printf '\n### Install or update\n'
+            printf 'Add `https://github.com/%s` in **Settings → Add-ons → Add-on Store → ⋮ → Repositories**; ' "$GITHUB_REPOSITORY"
+            printf 'Home Assistant offers new versions there. Your dashboards, exclude list and throttles are kept.\n\n'
+            printf '### Checksum\n```\n%s\n```\n' "$(cat "$ADDON.zip.sha256")"
+          } >> notes.md
+
+      - name: 🚀 Create the release
+        if: steps.version.outputs.skip != 'true' && github.event_name != 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          extra=""
+          if [ "${{ inputs.prerelease }}" = "true" ]; then extra="--prerelease"; fi
+          gh release create "${{ steps.version.outputs.tag }}" "$ADDON.zip" "$ADDON.zip.sha256" \
+            --target "$GITHUB_SHA" --title "${{ steps.version.outputs.version }}" --notes-file notes.md $extra
+
+      - name: 📎 Attach to the published release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ steps.version.outputs.tag }}" "$ADDON.zip" "$ADDON.zip.sha256" --clobber

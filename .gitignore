@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.bak
+*.tmp*
+.DS_Store
+*.zip
+*.sha256
+
+# Own words that must never be published (home town, street, ...), one per line; checked by the tests
+tests/personal_needles.txt
