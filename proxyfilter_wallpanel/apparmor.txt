@@ -40,7 +40,8 @@ profile proxyfilter_wallpanel flags=(attach_disconnected,mediate_deleted) {
   /tmp/** rwk,
   /run/** rwk,
 
-  # The add-on itself
+  # The add-on itself (Python lists /app/ to find the proxyfilter package)
+  /app/ r,
   /app/** r,
   /data/ r,
   /data/** rwk,

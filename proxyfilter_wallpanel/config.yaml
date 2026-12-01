@@ -1,5 +1,5 @@
 name: "Proxyfilter for photo/wallpanel"
-version: "2.1.0"
+version: "2.1.1"
 slug: proxyfilter_wallpanel
 description: "Sends a wall panel, tablet or photo frame only the updates its dashboards need, so small CPUs stay responsive."
 url: "https://github.com/GruttePier013/NSPanel-ProxyFilter-Wallpanel"

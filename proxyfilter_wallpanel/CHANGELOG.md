@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.1.1]
+
+### Fixed
+- **2.1.0 did not start** (`ModuleNotFoundError: No module named 'proxyfilter'`): the AppArmor profile allowed the files
+  in `/app` but not reading the folder itself, which Python needs to find the code.
+
+### Development
+- CI now starts the add-on image under the AppArmor profile, with the data, config and Home Assistant folders mapped
+  as on Home Assistant OS, and fails on any permission problem.
+
 ## [2.1.0]
 
 ### Added
