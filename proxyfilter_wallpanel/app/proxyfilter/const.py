@@ -5,7 +5,7 @@ import re
 import aiohttp
 
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 
 
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",

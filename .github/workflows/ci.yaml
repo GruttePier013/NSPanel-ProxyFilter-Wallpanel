@@ -101,6 +101,24 @@ jobs:
             sleep 1
           done
           docker logs smoke; exit 1
+      - name: Starts under the AppArmor profile, with the Home Assistant folders mapped
+        if: matrix.arch == 'amd64'
+        run: |
+          sudo apparmor_parser --replace --write-cache proxyfilter_wallpanel/apparmor.txt
+          mkdir -p /tmp/aa/data /tmp/aa/config /tmp/aa/homeassistant/.storage
+          docker run -d --name confined --security-opt apparmor=proxyfilter_wallpanel \
+            -v /tmp/aa/data:/data -v /tmp/aa/config:/config -v /tmp/aa/homeassistant:/homeassistant:ro \
+            --entrypoint python3 proxyfilter-test:amd64 -u /app/proxyfilter_wallpanel.py --upstream http://127.0.0.1:9 --exclude-file /config/proxyfilter_exclude.txt
+          for i in $(seq 1 30); do
+            if docker exec confined python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8124/__health', timeout=2).status == 200 else 1)" 2>/dev/null; then
+              echo "health OK under AppArmor after ${i}s"; docker logs confined 2>&1 | head -5
+              test -f /tmp/aa/config/proxyfilter_exclude.txt && test -f /tmp/aa/data/settings.json || { echo "exclude file or settings not written"; exit 1; }
+              if docker logs confined 2>&1 | grep -E "Traceback|Permission denied|cannot (read|write)"; then exit 1; fi
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs confined; sudo dmesg | grep -i apparmor | tail -20; exit 1
       - name: Test suite inside the image
         if: matrix.arch == 'amd64'
         run: |
