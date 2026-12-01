@@ -53,12 +53,16 @@ Everything the selected dashboards need always passes, **even when an exclude pa
 1. entity ids written in the dashboard (`sensor.climate_living_pm25`);
 2. wildcards written in the dashboard, such as `auto-entities` filters (`sensor.climate_living_*`);
 3. all entities of a **device** or **area** the dashboard refers to (area cards, device actions), resolved with Home
-   Assistant's registries.
+   Assistant's registries;
+4. `auto-entities` filters on **domain** (`domain: light` protects every `light.*`) and **integration**
+   (`integration: hue` protects every entity of that integration).
 
 Example: with `sensor.climate_*` in the exclude file, `sensor.climate_office_*` is blocked but `sensor.climate_living_*` stays
 visible when the dashboard uses it. The UI and log tell you when a pattern also matches protected entities
 ("… also matches 3 entities on your dashboard(s) – those stay visible"). Not detected: entities that only appear
-through runtime templates or regex filters.
+through runtime values, such as `auto-entities` filters on state, attributes, name, label, a regex or a template. The
+add-on cannot know those in advance, so it shows an orange warning naming the dashboard and the filters instead of
+assuming they show nothing.
 
 ## Everyday use
 
@@ -105,7 +109,7 @@ web UI, not here.
 | `mode` | `exclude` | `exclude` or `include` (only dashboard entities pass, strict) |
 | `exclude_file` | `proxyfilter_exclude.txt` | Path inside the add-on's own config folder, must end in `.txt` or `.list`; created if missing |
 | `max_connections` | `20` | Maximum simultaneous websocket connections (a panel normally needs 1-2); extra ones get HTTP 503 |
-| `local_only` | `true` | Refuse connections from public IP addresses |
+| `local_only` | `true` | Refuse connections from public internet addresses; private, link-local and CGNAT/Tailscale (`100.64.0.0/10`) addresses are accepted |
 | `trusted_proxies` | empty | Address or network of a reverse proxy placed *in front of* this add-on (its `X-Forwarded-For` is then trusted) |
 | `heavy_per_minute` | `20` | Updates per minute above which a dashboard entity triggers a warning |
 | `top` | `25` | Lines per list in the log reports (0 = none) |
@@ -137,6 +141,11 @@ The web UI has a **Self-test** card (also run at startup, summary in the log): H
 readable and writable, dashboards found, exclude file usable, aiohttp version. Press **Run again** after fixing
 something. Below it the add-on shows repeated failures (upstream connection, reload job) and how many connections
 were refused because of `max_connections`.
+
+The **Monitoring** card shows what the add-on itself costs and how stable things are, counted since it started: open
+and filtered panel connections, Home Assistant's response time (measured every minute), the add-on's memory and CPU
+use, entity updates received, forwarded and removed, updates held back and merged by throttling, and disconnects by
+cause (closed by the panel, closed by Home Assistant, Home Assistant unreachable, or a reconnect after a filter change).
 
 ### Log reports
 
@@ -183,7 +192,10 @@ always **replaces** any `X-Forwarded-For` a client sends with the address it rea
 their address.
 
 If you keep nginx (or similar) in front of the add-on, put that proxy's address in the add-on option
-`trusted_proxies`; only then is its `X-Forwarded-For` honoured. In *by user* mode no per-panel routing rules are needed.
+`trusted_proxies`; only then is its `X-Forwarded-For` honoured. The header is read from the right: addresses of
+trusted proxies are skipped and the first other address is taken as the client; anything left of it could have been
+sent by that client and is dropped. Your proxy must add the address it saw (nginx: `proxy_add_x_forwarded_for`) or
+replace the header; it must never pass on a header from the internet unchanged. In *by user* mode no per-panel routing rules are needed.
 
 ## Updating
 

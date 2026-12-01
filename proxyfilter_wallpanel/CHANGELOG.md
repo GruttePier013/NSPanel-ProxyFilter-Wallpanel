@@ -13,8 +13,36 @@
 - **Store subtitle**: "Sends a wall panel, tablet or photo frame only the updates its dashboards need, so small CPUs
   stay responsive."
 
+- **Monitoring card** in the web UI: Home Assistant response time, memory and CPU of the add-on, updates received,
+  forwarded and removed, updates held back and merged by throttling, and disconnects by cause.
+- **auto-entities**: filters on `domain` and `integration` are understood, so those entities are protected. Filters
+  that depend on runtime values (state, attributes, name, label, regex, template) give an orange warning naming the
+  dashboard, instead of being silently ignored.
+- **Stricter settings check**: an invalid Home Assistant URL (scheme, host, port, path) stops the add-on with a clear
+  message; numbers outside their limits are corrected with a warning.
+
+### Security
+- **Forwarded addresses read from the right**: with `trusted_proxies`, `X-Forwarded-For` is read from the right, trusted
+  proxies are skipped and anything left of the first other address (which that client could have forged) is dropped.
+  After an entry that is not an IP address the rest of the header is ignored.
+- **`local_only`** decides with Python's `is_global`: CGNAT/Tailscale (`100.64.0.0/10`) and IPv6 link-local addresses
+  with a zone are accepted, IPv4-mapped IPv6 addresses are judged by their IPv4 part.
+- The forwarding check only counts a successful answer from Home Assistant (a 404 or 500 no longer counts as "accepts
+  forwarded addresses"; a 5xx is retried later).
+
+### Fixed
+- With aiohttp older than 3.10 (Debian-based images, older Alpine) an error while closing a connection raised a second
+  error.
+- Background jobs that stop with an error now say so in the log instead of failing silently; a failed throttle flush no
+  longer stops held updates for that connection.
+- `unsubscribe_events` from the frontend is handled: the add-on stops filtering that subscription.
+
 ### Development
-- Ruff lint and an AppArmor syntax check in CI.
+- The code is split into the `proxyfilter` package (one module per subject: proxies, filtering, throttling, Home
+  Assistant files, health, monitoring, web UI, configuration). Behaviour is unchanged; the entry point is the same.
+- Throttling is a separate class with tests for changes, removals and re-adds while updates are held.
+- CI: Ruff, AppArmor syntax check, tests against aiohttp 3.8, 3.9 and latest, and Docker builds for amd64 and aarch64
+  on the Home Assistant base images (amd64 also runs the full test suite inside the image).
 
 ## [2.0.0]
 First public release of **Proxyfilter for photo/wallpanel**: a filtering proxy between Home Assistant and a wall

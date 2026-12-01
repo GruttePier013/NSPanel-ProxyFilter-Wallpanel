@@ -3,7 +3,6 @@
 All entity names, dashboards and users below are generic examples.
 """
 import asyncio
-import importlib.util
 import io
 import json
 import os
@@ -16,9 +15,8 @@ import aiohttp
 from aiohttp import web
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("wf", ROOT / "proxyfilter_wallpanel" / "app" / "proxyfilter_wallpanel.py")
-wf = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wf)
+sys.path.insert(0, str(ROOT / "proxyfilter_wallpanel" / "app"))
+import proxyfilter as wf  # noqa: E402
 
 TOKENS = {"tok-panel": {"id": "u1", "name": "Wall Panel"}, "tok-alice": {"id": "u2", "name": "Alice"}}
 PROXY, UI, MOCK = 18124, 18099, 18123
