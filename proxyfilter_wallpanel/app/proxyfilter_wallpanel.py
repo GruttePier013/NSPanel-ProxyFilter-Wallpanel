@@ -336,6 +336,13 @@ class Allow:
         return self.reload(force=True)
 
     def reload(self, force=False):
+        """Re-read the watched files now; True when the filter changed."""
+        state = self.read(force)
+        return self.commit(state) if state else False
+
+    def read(self, force=False):
+        """Read the dashboards, exclude files and registries. Safe to run in a worker thread: it only reads
+        this object. Returns the new state, or None when no watched file changed (and force is False)."""
         watch = self.dashboards + self.exclude_files
         if self.config_dir:
             watch += [os.path.join(self.config_dir, ".storage", f) for f in REGISTRY_FILES]
@@ -346,7 +353,7 @@ class Allow:
             except OSError:
                 pass
         if not force and mt == self.mtimes:
-            return False
+            return None
         exact, pats, wild, devs, areas = {}, list(self.static_excl), set(), set(), set()
         for path in mt:
             try:
@@ -366,9 +373,14 @@ class Allow:
         for e, why in registry_entities(self.config_dir, devs, areas).items():
             exact.setdefault(e, why)
         wild = sorted(wild)
+        return mt, exact, pats, self._rx(pats), wild, self._rx(wild)
+
+    def commit(self, state):
+        """Make a state from read() the active filter (on the event loop); True when the filter changed."""
+        mt, exact, pats, excl, wild, wild_rx = state
         changed = exact != self.exact or pats != self.excl_pats or wild != self.wild
-        self.mtimes, self.exact, self.excl_pats, self.excl = mt, exact, pats, self._rx(pats)
-        self.wild, self.wild_rx = wild, self._rx(wild)
+        self.mtimes, self.exact, self.excl_pats, self.excl = mt, exact, pats, excl
+        self.wild, self.wild_rx = wild, wild_rx
         return changed
 
     def protected(self, entity_id):
@@ -966,8 +978,15 @@ def resolve_dashboards(app):
 async def apply_changes(app, close_all=False):
     """Re-read dashboards/exclude file; make connected panels reconnect if the filter changed."""
     allow = app["allow"]
-    changed = allow.set_dashboards(resolve_dashboards(app)) if allow.dashboards != resolve_dashboards(app) \
-        else allow.reload()
+    async with app["reload_lock"]:                # one reload at a time (timer, web UI)
+        # Dashboards and registries can be several MB: read them in a worker thread so that the
+        # proxy keeps forwarding while they are parsed.
+        paths = await asyncio.to_thread(resolve_dashboards, app)
+        force = allow.dashboards != paths
+        if force:
+            allow.dashboards = list(paths)
+        state = await asyncio.to_thread(allow.read, force)
+        changed = allow.commit(state) if state else False
     if changed or close_all:
         targets = list(app["clients"] if close_all else app["filtered"])
         log(f"filter changed: {len(allow.exact)} dashboard entities, {len(allow.wild)} dashboard wildcards, "
@@ -1172,7 +1191,7 @@ def make_ui(app):
         try:
             data = await request.json()
         except ValueError:
-            raise web.HTTPBadRequest(text="invalid JSON")
+            raise web.HTTPBadRequest(text="invalid JSON") from None
         return data
 
     async def set_dashboards(request):
@@ -1369,6 +1388,7 @@ async def make_app(args):
     app["rearm"] = {"v": False}
     app["counts"] = collections.Counter()
     app["warnings"] = []
+    app["reload_lock"] = asyncio.Lock()
     app["allow"] = Allow([], args.allow, args.mode, args.exclude, args.exclude_file, args.config_dir)
     app["allow"].set_dashboards(resolve_dashboards(app))
     app["session"] = aiohttp.ClientSession(auto_decompress=False,

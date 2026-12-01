@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **AppArmor profile**: the add-on can only read the dashboards and registries in Home Assistant's `.storage` folder,
+  its own data and its config folder. `secrets.yaml` and the rest of the configuration are not readable. This also
+  raises the security rating shown for the add-on.
+
+### Changed
+- **No pauses while the filter reloads**: dashboards and registries (several MB on large installations) are read in a
+  worker thread, so the panel keeps getting updates while a changed dashboard or registry is parsed.
+- **Store subtitle**: "Sends a wall panel, tablet or photo frame only the updates its dashboards need, so small CPUs
+  stay responsive."
+
+### Development
+- Ruff lint and an AppArmor syntax check in CI.
+
 ## [2.0.0]
 First public release of **Proxyfilter for photo/wallpanel**: a filtering proxy between Home Assistant and a wall
 panel, tablet or photo frame running the Companion app. It forwards only the updates the panel's dashboards need, so

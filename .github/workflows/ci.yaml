@@ -22,6 +22,21 @@ jobs:
         with:
           path: "./proxyfilter_wallpanel"
 
+  python-lint:
+    name: Ruff and AppArmor
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Ruff
+        run: |
+          pip install ruff
+          ruff check --output-format=github .
+      - name: AppArmor profile parses
+        run: sudo apparmor_parser --skip-kernel-load --skip-cache --debug proxyfilter_wallpanel/apparmor.txt > /dev/null
+
   test:
     name: Tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest

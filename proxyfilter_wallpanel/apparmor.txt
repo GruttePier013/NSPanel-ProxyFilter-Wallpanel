@@ -1,0 +1,54 @@
+#include <tunables/global>
+
+# AppArmor profile for the add-on (the Supervisor loads it automatically).
+# The add-on only needs: its own code (/app), its data (/data), its config folder with the exclude file (/config),
+# and read access to the dashboards and registries in Home Assistant's .storage folder. The rest of the Home
+# Assistant configuration (secrets.yaml, configuration.yaml, ...) is not readable.
+profile proxyfilter_wallpanel flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # Network: proxy and web UI (tcp), name lookups (udp)
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network netlink raw,
+  network unix stream,
+  network unix dgram,
+
+  # Stop/restart by Docker and the Supervisor
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=proxyfilter_wallpanel,
+
+  # Root in the container reads files of other owners in the mapped folders
+  capability dac_override,
+  capability dac_read_search,
+
+  # Python runtime and the health check (/bin/sh -c python3 ...)
+  /bin/** ix,
+  /sbin/** ix,
+  /usr/bin/** ix,
+  /usr/sbin/** ix,
+  /lib/** mr,
+  /usr/lib/** mr,
+  /usr/local/lib/** mr,
+  /usr/share/** r,
+  /etc/** r,
+  /proc/** r,
+  /sys/** r,
+  /dev/tty rw,
+  /tmp/** rwk,
+  /run/** rwk,
+
+  # The add-on itself
+  /app/** r,
+  /data/ r,
+  /data/** rwk,
+  /config/ r,
+  /config/** rwk,
+
+  # Home Assistant configuration (mapped read-only): only the .storage folder
+  /homeassistant/ r,
+  /homeassistant/.storage/ r,
+  /homeassistant/.storage/** r,
+}

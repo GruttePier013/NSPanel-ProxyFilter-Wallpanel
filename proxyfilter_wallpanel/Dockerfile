@@ -9,6 +9,8 @@ RUN if command -v apk >/dev/null 2>&1; then \
         && rm -rf /var/lib/apt/lists/*; \
     fi
 
+ENV PYTHONDONTWRITEBYTECODE=1
+
 COPY app /app
 EXPOSE 8124 8099
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s --retries=3 \
