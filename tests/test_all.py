@@ -223,6 +223,41 @@ async def main():
     m = md({"+": {"s": "1", "a": {"x": 1, "y": 2}}, "-": {"a": ["z"]}}, {"+": {"s": "2", "a": {"x": 5, "z": 9}}, "-": {"a": ["y"]}})
     check(m == {"+": {"s": "2", "a": {"x": 5, "z": 9}}, "-": {"a": ["y"]}}, f"merge_diff keeps the latest value and attribute removals ({m})")
     check(md(None, {"+": {"s": "3"}}) == {"+": {"s": "3"}}, "merge_diff with nothing held")
+    # throttling with changes, removals and re-adds while updates are held
+    card = {"type": "custom:auto-entities", "card": {"type": "entities"}, "filter": {"include": [
+        {"domain": "light"}, {"integration": "example_hue"}, {"state": "on", "domain": "switch"},
+        {"entity_id": "/^sensor\\..*_power$/"}, {"attributes": {"device_class": "battery"}}]}}
+    ids, wild, devs, areas, integ, dyn = wf.scan_dashboard(json.dumps({"views": [{"cards": [card]}]}))
+    check({"light.*", "switch.*"} <= wild and integ == {"example_hue"},
+          f"auto-entities: domain filters become wildcards, integration filters are resolved ({wild}, {integ})")
+    check(dyn == {"state", "entity_id regex", "attributes"}, f"auto-entities: runtime filters are reported, not ignored ({dyn})")
+    with tempfile.TemporaryDirectory() as rd:
+        pathlib.Path(rd, ".storage").mkdir()
+        pathlib.Path(rd, ".storage", "core.entity_registry").write_text(json.dumps({"data": {"entities": [
+            {"entity_id": "light.example_hall", "platform": "example_hue"}, {"entity_id": "light.other", "platform": "zha"}]}}))
+        got = wf.registry_entities(rd, set(), set(), {"example_hue"})
+        check(list(got) == ["light.example_hall"], f"entities of an auto-entities integration are protected ({got})")
+    T, thr, e = wf.Throttle(), {"sensor.t": 10}, "sensor.t"
+    T.apply({"c": {e: {"+": {"s": "1"}}}}, thr, 0)
+    held = T.apply({"c": {e: {"+": {"s": "2"}}, "light.x": {"+": {"s": "on"}}}}, thr, 1)
+    T.apply({"c": {e: {"+": {"s": "3"}}}}, thr, 2)
+    check(held == {"c": {"light.x": {"+": {"s": "on"}}}} and T.pend[e] == {"+": {"s": "3"}} and (T.held, T.merged) == (2, 1),
+          "throttle: updates within the interval are held and merged; other entities pass")
+    check(T.flush(thr, 5) == {} and T.flush(thr, 10) == {e: {"+": {"s": "3"}}} and not T.pend,
+          "throttle: held update is sent once the interval has passed")
+    T.apply({"c": {e: {"+": {"s": "4"}}}}, thr, 11)
+    check(T.apply({"r": [e]}, thr, 12) == {"r": [e]} and e not in T.pend and e not in T.last,
+          "throttle: removing the entity drops what was held")
+    check(T.apply({"c": {e: {"+": {"s": "5"}}}}, thr, 13) == {"c": {e: {"+": {"s": "5"}}}},
+          "throttle: a re-added entity starts fresh (first update passes)")
+    T.apply({"c": {e: {"+": {"s": "6"}}}}, thr, 14)
+    check(T.apply({"a": {e: {"s": "7"}}}, thr, 15) == {"a": {e: {"s": "7"}}} and e not in T.pend,
+          "throttle: a full state (add) replaces the held diff")
+    T.apply({"c": {e: {"+": {"s": "8"}}}}, thr, 16)
+    check(T.flush({}, 17) == {e: {"+": {"s": "8"}}}, "throttle: held update is sent at once when the throttle is removed")
+    for i in range(1000):
+        T.apply({"c": {e: {"+": {"s": str(i)}}}}, thr, 20 + i / 1000)
+    check(len(T.pend) == 1, "throttle: held updates never grow beyond one diff per throttled entity")
 
     import re as _re
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -376,6 +411,10 @@ async def main():
         # live candidates + heavy warning
         await asyncio.sleep(1.5)
         st, j = await jget(s, "api/state")
+        m = j.get("monitor") or {}
+        check(m.get("updates_in", 0) > 0 and m["forwarded"] <= m["updates_in"] and isinstance(m.get("memory_mb"), float)
+              and m["latency_ms"] is not None and sum(m["disconnects"].values()) > 0,
+              f"monitoring: updates, memory, Home Assistant latency and disconnect causes reported ({m})")
         check(any(c["entity"] == "sensor.example_meter_l1" for c in j["candidates"]), "noisy candidate shown in UI state")
         check(any(h["entity"] == "camera.example_door" for h in j["heavy"]), "heavy dashboard entity detected live")
         check(j["status"]["in_per_min"] > j["status"]["out_per_min"] > 0, "traffic stats")
@@ -408,6 +447,10 @@ async def main():
             check(closed and ws.close_code == 1012, f"filtered panel is told to reconnect after a filter change (closed={closed} code={ws.close_code} type={m.type})")
             if not closed:
                 print("DEBUG", [ln for ln in LOG.getvalue().splitlines() if "filter changed" in ln or "ws user" in ln][-6:], file=REAL_OUT)
+        await asyncio.sleep(0.3)
+        st, j = await jget(s, "api/state")
+        check("filter changed (panel reconnects)" in j["monitor"]["disconnects"],
+              f"monitoring: reconnects after a filter change counted separately ({j['monitor']['disconnects']})")
         async with s.get(f"http://127.0.0.1:{PROXY}/__health") as r:
             check(r.status == 200 and await r.json() == {"status": "ok"}, "health endpoint reveals nothing but ok")
 
@@ -494,9 +537,15 @@ async def scenarios():
     runners, app = await wf.start_servers(argv("--trusted-proxy", "127.0.0.0/8"))
     await asyncio.sleep(0.5)
     async with aiohttp.ClientSession() as s:
+        async with s.get(f"http://127.0.0.1:{PROXY}/echo", headers={"X-Forwarded-For": "192.168.1.77"}) as r:
+            j = await r.json()
+        check(j["xff"] == "192.168.1.77, 127.0.0.1", f"trusted proxy: forwarded client address kept ({j['xff']})")
+        async with s.get(f"http://127.0.0.1:{PROXY}/echo", headers={"X-Forwarded-For": "6.6.6.6, 192.168.1.77"}) as r:
+            j = await r.json()
+        check(j["xff"] == "192.168.1.77, 127.0.0.1", f"trusted proxy: forged address left of the client is dropped ({j['xff']})")
         async with s.get(f"http://127.0.0.1:{PROXY}/echo", headers={"X-Forwarded-For": "192.168.1.77, not-an-ip"}) as r:
             j = await r.json()
-    check(j["xff"] == "192.168.1.77, 127.0.0.1", f"trusted proxy: valid forwarded chain kept, junk dropped ({j['xff']})")
+        check(j["xff"] == "127.0.0.1", f"trusted proxy: header not trusted past a junk entry ({j['xff']})")
     async with aiohttp.ClientSession() as s:
         codes = []
         for _ in range(130):
@@ -526,11 +575,33 @@ async def scenarios():
     wf.apply_options(ns2, od)
     check(ns2.top == 10 and ns2.max_connections == 3, "add-on options are applied")
     check(wf.clean("a\nb\x1b[0m") == "a?b?[0m", "clean() strips control characters")
+    ip = wf._ip
+    check(all(wf.is_local(ip(a)) for a in ("192.168.1.5", "10.0.0.1", "127.0.0.1", "::1", "fe80::1%eth0",
+                                            "fd00::1", "100.64.1.2", "::ffff:192.168.1.5")),
+          "local addresses: private, loopback, link-local (with zone), ULA, CGNAT/Tailscale, IPv4-mapped private")
+    check(not any(wf.is_local(ip(a)) for a in ("8.8.8.8", "2001:4860:4860::8888", "::ffff:8.8.8.8", "nonsense")),
+          "public addresses (IPv4, IPv6, IPv4-mapped public) and junk are not local")
+    import ipaddress as _ipa
+
+    class _Req:
+        def __init__(self, remote, xff):
+            self.remote, self.headers = remote, {"X-Forwarded-For": xff}
+    nets = [_ipa.ip_network("172.30.32.0/23"), _ipa.ip_network("10.0.0.0/24")]
+    check(wf.client_chain(_Req("10.0.0.2", "1.2.3.4, 192.168.1.9, 10.0.0.5"), nets) == ["192.168.1.9", "10.0.0.5", "10.0.0.2"],
+          "forwarded chain read from the right: trusted hops skipped, first untrusted address is the client")
+    check(wf.client_chain(_Req("8.8.4.4", "192.168.1.9"), nets) == ["8.8.4.4"],
+          "X-Forwarded-For from an untrusted peer is ignored")
     ns4 = wf.parse_args(["--upstream", "https://x", "--exclude-dir", tmp])
     check(ns4.verify_ssl is True, "verify_ssl is on by default")
     json.dump({"verify_ssl": False}, open(od, "w"))
     wf.apply_options(ns4, od)
     check(ns4.verify_ssl is False, "verify_ssl option turns certificate checking off")
+    up = wf.upstream_problem
+    check(up("http://homeassistant:8123") is None and up("https://ha.example:8443/") is None, "valid Home Assistant URLs accepted")
+    check(all(up(u) for u in ("ftp://ha:21", "homeassistant:8123", "http://:8123", "http://ha:99999", "http://ha:8123/lovelace")),
+          "invalid Home Assistant URLs (scheme, host, port, path) refused with a reason")
+    ns5 = wf.parse_args(["--upstream", "http://x", "--exclude-dir", tmp, "--max-connections", "0", "--top", "999"])
+    check(ns5.max_connections == 1 and ns5.top == 200, "numbers outside their limits are clamped")
     hint = wf.upstream_hint("http://homeassistant:8123", aiohttp.ServerDisconnectedError())
     check("https://homeassistant:8123" in hint, "self-test hint for Home Assistant serving HTTPS itself")
     check(wf.upstream_hint("http://homeassistant:8123", ValueError("x")) == "", "no hint for unrelated errors")

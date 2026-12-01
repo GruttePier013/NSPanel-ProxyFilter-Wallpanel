@@ -138,6 +138,13 @@ details.card>summary{color:var(--ink);font-weight:600;font-size:15px}
   <div class="row"><input id="thr-entity" placeholder="sensor.example_power" spellcheck="false" style="flex:1;min-width:200px;background:var(--code);color:var(--code-ink);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font:13px ui-monospace,Menlo,Consolas,monospace"><select id="thr-sec"></select><button class="btn sec" id="thr-add">Add throttle</button><span class="msg" id="thr-msg"></span></div>
 </section>
 
+<details class="card" id="monitor"><summary id="mon-sum">Monitoring</summary>
+  <p class="sub" style="margin-top:10px">What the add-on itself costs and how stable the connections are. Counters run since the add-on started.</p>
+  <table><tbody id="mon-rows"></tbody></table>
+  <h3 style="margin:14px 0 4px;font-size:14px">Disconnects by cause</h3>
+  <table><tbody id="mon-disc"></tbody></table>
+</details>
+
 <details class="card" id="selftest"><summary id="st-sum">Self-test</summary>
   <p class="sub" style="margin-top:10px">Checks run at startup: Home Assistant reachable, folders readable and writable, dashboards found.</p>
   <ul id="st-list" style="list-style:none;padding:0;margin:6px 0"></ul>
@@ -180,6 +187,28 @@ async function setScope(scope){const r=await post("scope",{scope});if(r.ok){S=r.
 async function setUsers(names){const r=await post("users",{names});if(r.ok){S=r.state;render()}else toast(r.error)}
 async function setThrottle(entity,seconds){const r=await post("throttle",{entity,seconds});if(r.ok){S=r.state;render()}else toast(r.error)}
 function toast(t){msg(t,"err")}
+function dur(sec){const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60);return d?d+" d "+h+" h":h?h+" h "+m+" min":m+" min"}
+function num(n){return n==null?"\u2013":Number(n).toLocaleString()}
+function renderMonitor(m){
+  if(!m)return;
+  const rows=[
+    ["Panel connections",m.clients+" open, "+m.filtered+" filtered"],
+    ["Home Assistant response time",m.latency_ms!=null?m.latency_ms+" ms (average "+m.latency_avg_ms+" ms)":(m.latency_error?"not reachable ("+m.latency_error+")":"measuring\u2026")],
+    ["Memory used by the add-on",m.memory_mb!=null?m.memory_mb+" MB":"\u2013"],
+    ["CPU used by the add-on",m.cpu_percent!=null?m.cpu_percent+" % of one core":"measuring\u2026"],
+    ["Entity updates from Home Assistant",num(m.updates_in)],
+    ["Forwarded to panels",num(m.forwarded)],
+    ["Removed by the filter",num(m.dropped)],
+    ["Held back by throttling",num(m.throttle_held)+" ("+num(m.throttle_merged)+" merged, "+num(m.throttle_pending)+" waiting now)"],
+    ["Running for",dur(m.uptime_seconds)]];
+  const tb=$("mon-rows");tb.replaceChildren();
+  for(const [k,v] of rows){const tr=el("tr");tr.append(el("td",null,k),el("td","n",v));tb.append(tr)}
+  const dc=$("mon-disc");dc.replaceChildren();const de=Object.entries(m.disconnects||{});
+  if(!de.length){const tr=el("tr");tr.append(el("td","empty","No disconnects yet."));dc.append(tr)}
+  for(const [k,v] of de){const tr=el("tr");tr.append(el("td",null,k),el("td","n",num(v)));dc.append(tr)}
+  const total=de.reduce((a,[,v])=>a+v,0);
+  $("mon-sum").textContent="\ud83d\udcc8 Monitoring \u2013 "+(m.memory_mb!=null?m.memory_mb+" MB":"")+(m.cpu_percent!=null?" \u00b7 "+m.cpu_percent+" % CPU":"")+(m.latency_ms!=null?" \u00b7 HA "+m.latency_ms+" ms":"")+" \u00b7 "+total+" disconnect"+(total===1?"":"s");
+}
 
 function render(){
   const s=S;
@@ -207,6 +236,7 @@ function render(){
   const sd=s.settings.dashboards.length;
   $("setup-sum").textContent="\u2699 Setup \u2013 "+sd+" dashboard"+(sd===1?"":"s")+" \u00b7 "+(s.settings.scope==="port"?"dedicated port":"by user")+" \u00b7 panel URL "+$("panel-url").textContent;
   if(!INIT.setup){INIT.setup=true;$("setup").open=!(sd&&s.status.seconds_since_filtered!=null)}
+  renderMonitor(s.monitor);
   const stl=$("st-list");stl.replaceChildren();
   for(const c of (s.selftest&&s.selftest.checks)||[]){const li=el("li",null,(c.ok?"\u2713 ":"\u26a0 ")+c.text);if(!c.ok)li.style.color="var(--warn)";stl.append(li)}
   if(!s.selftest)stl.append(el("li","empty","Running\u2026"));

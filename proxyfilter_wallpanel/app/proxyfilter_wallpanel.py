@@ -53,6 +53,8 @@ ORANGE, RESET = "\033[38;5;208m", "\033[0m"
 VERBOSE = False
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 FWD_HEADERS = {"x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "forwarded"}
+# aiohttp 3.10+ has ClientConnectionResetError; older releases (Debian, older Alpine) raise ConnectionResetError
+CONN_RESET = getattr(aiohttp, "ClientConnectionResetError", ConnectionResetError)
 UP_MAX = 64 * 1024 * 1024              # largest message accepted from Home Assistant (a full state dump is a few MB)
 DEFAULT_MAX_CONNECTIONS = 20           # simultaneous websocket connections through the proxy
 UI_LIMITS = {"GET": 120, "POST": 60}   # web UI requests per minute (the page polls 12 times a minute)
@@ -94,9 +96,18 @@ def warn(msg):
 
 def _ip(text):
     try:
-        return ipaddress.ip_address(str(text).strip())
+        return ipaddress.ip_address(str(text).strip().split("%", 1)[0])     # "fe80::1%eth0" -> fe80::1
     except ValueError:
         return None
+
+
+def is_local(ip):
+    """Not a public internet address: private, loopback, link-local, CGNAT/Tailscale (100.64.0.0/10), ...
+    IPv4-mapped IPv6 addresses (::ffff:192.168.1.5, from dual-stack sockets) are judged by their IPv4 part."""
+    if ip is None:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return not (mapped or ip).is_global
 
 
 def from_trusted_proxy(request, nets):
@@ -105,12 +116,22 @@ def from_trusted_proxy(request, nets):
 
 
 def client_chain(request, nets):
-    """Real client address chain. X-Forwarded-For sent by a client is IGNORED (it could be forged);
-    it is only honoured when the TCP peer is one of the configured trusted reverse proxies."""
-    chain = []
-    if nets and from_trusted_proxy(request, nets):
-        chain = [x.strip() for x in request.headers.get("X-Forwarded-For", "").split(",") if _ip(x)]
-    return chain + [request.remote or "?"]
+    """Verified client address chain, client first. X-Forwarded-For is only honoured when the TCP peer is one of
+    the configured trusted reverse proxies, and is read from the right: trusted proxy addresses are skipped, the
+    first address that is not a trusted proxy is the client. Anything left of it was supplied by that client (it
+    could be forged) and is dropped, as is the rest of the header after an entry that is not an IP address."""
+    remote = request.remote or "?"
+    if not (nets and from_trusted_proxy(request, nets)):
+        return [remote]
+    chain = [remote]
+    for hop in reversed(request.headers.get("X-Forwarded-For", "").split(",")):
+        ip = _ip(hop)
+        if ip is None:
+            break
+        chain.insert(0, hop.strip())
+        if not any(ip in n for n in nets):
+            break
+    return chain
 
 
 def peer_of(request):
@@ -140,7 +161,9 @@ async def probe_forwarding(app):
     try:
         async with app["session"].get(app["upstream"] + "/manifest.json", headers={"X-Forwarded-For": "203.0.113.7"},
                                       timeout=aiohttp.ClientTimeout(total=10)) as r:
-            ok = r.status != 400
+            if r.status >= 500:                           # Home Assistant not ready: inconclusive, try again later
+                return
+            ok = 200 <= r.status < 400                     # 400 = refused; anything else proves nothing either
     except Exception:                                     # noqa: BLE001 - unreachable: try again later
         return
     if ok != app["fwd"]["ok"]:
@@ -259,20 +282,47 @@ REF_KEYS = {"device_id": "device", "device": "device", "devices": "device",
 REGISTRY_FILES = ("core.entity_registry", "core.device_registry")
 
 
+# auto-entities filter keys: those we can turn into entities, and card options that select nothing
+AUTO_KNOWN = {"entity_id", "domain", "integration", "area", "device", "type", "options", "sort"}
+
+
 def scan_dashboard(text):
     """What a dashboard needs: literal entity ids, wildcard patterns (auto-entities & co.),
-    and the devices/areas it refers to (area cards, device actions)."""
+    and the devices/areas it refers to (area cards, device actions).
+
+    Returns (ids, wildcards, devices, areas, integrations, dynamic). auto-entities filters on domain and
+    integration are resolved; filters that depend on runtime values (state, attributes, name, label, regex, ...)
+    are returned in `dynamic` so the add-on can warn instead of silently assuming they show nothing."""
     ids = set(ENTITY_RE.findall(text))
     wild = set(WILD_RE.findall(text))
     ids -= {re.split(r"[*?]", w)[0] for w in wild}              # "sensor.climate_*" also yields the fragment "sensor.climate_"
     refs = {"device": set(), "area": set()}
+    integrations, dynamic = set(), set()
     try:
         data = json.loads(text)
     except ValueError:
         data = None
 
+    def auto_entities(card):
+        flt = card.get("filter") if isinstance(card.get("filter"), dict) else {}
+        if flt.get("template"):
+            dynamic.add("template")
+        for rule in flt.get("include") or ():
+            if not isinstance(rule, dict):
+                continue
+            if isinstance(rule.get("domain"), str) and ID_RE.match(rule["domain"]):
+                wild.add(rule["domain"] + ".*")
+            if isinstance(rule.get("integration"), str):
+                integrations.add(rule["integration"])
+            eid = rule.get("entity_id")
+            if isinstance(eid, str) and eid.startswith("/"):
+                dynamic.add("entity_id regex")
+            dynamic.update(k for k in rule if k not in AUTO_KNOWN)
+
     def walk(x, key=None):
         if isinstance(x, dict):
+            if x.get("type") == "custom:auto-entities":
+                auto_entities(x)
             for k, v in x.items():
                 walk(v, k)
         elif isinstance(x, list):
@@ -281,12 +331,12 @@ def scan_dashboard(text):
         elif isinstance(x, str) and key in REF_KEYS:
             refs[REF_KEYS[key]].add(x)
     walk(data)
-    return ids, wild, refs["device"], refs["area"]
+    return ids, wild, refs["device"], refs["area"], integrations, dynamic
 
 
-def registry_entities(config_dir, devices, areas):
-    """{entity id: reason} for entities that belong to a device/area the dashboards refer to."""
-    if not config_dir or not (devices or areas):
+def registry_entities(config_dir, devices, areas, integrations=()):
+    """{entity id: reason} for entities that belong to a device/area/integration the dashboards refer to."""
+    if not config_dir or not (devices or areas or integrations):
         return {}
     st = os.path.join(config_dir, ".storage")
     ents = ((read_json(os.path.join(st, "core.entity_registry")) or {}).get("data") or {}).get("entities") or []
@@ -301,6 +351,8 @@ def registry_entities(config_dir, devices, areas):
         area = e.get("area_id") or dev_area.get(dev)
         if dev and dev in devices:
             out[eid] = "its device is used on a selected dashboard"
+        elif e.get("platform") in integrations:
+            out[eid] = f"its integration ({e.get('platform')}) is listed by auto-entities on a selected dashboard"
         elif area and area in areas:
             out[eid] = f"its area ({area}) is used on a selected dashboard"
     return out
@@ -325,6 +377,7 @@ class Allow:
         self.rx = self._rx(list(BUILTIN_ALLOW) + list(patterns))
         self.mtimes, self.exact, self.excl_pats, self.excl = {}, {}, [], None
         self.wild, self.wild_rx = [], None
+        self.dynamic = {}                     # dashboard file -> auto-entities filters that depend on runtime values
         self.reload(force=True)
 
     @staticmethod
@@ -354,7 +407,7 @@ class Allow:
                 pass
         if not force and mt == self.mtimes:
             return None
-        exact, pats, wild, devs, areas = {}, list(self.static_excl), set(), set(), set()
+        exact, pats, wild, devs, areas, integ, dynamic = {}, list(self.static_excl), set(), set(), set(), set(), {}
         for path in mt:
             try:
                 if path in self.exclude_files:
@@ -362,22 +415,25 @@ class Allow:
                         pats += [x for x in map(parse_pattern_line, fh) if x]
                 elif path in self.dashboards:
                     with open(path, encoding="utf-8") as fh:
-                        ids, w, d, a = scan_dashboard(fh.read())
+                        ids, w, d, a, i, dyn = scan_dashboard(fh.read())
                     for e in ids:
                         exact.setdefault(e, f"listed on dashboard {os.path.basename(path)}")
                     wild |= w
                     devs |= d
                     areas |= a
+                    integ |= i
+                    if dyn:
+                        dynamic[os.path.basename(path)] = sorted(dyn)
             except (OSError, UnicodeDecodeError) as exc:
                 warn(f"cannot read {path}: {exc}")
-        for e, why in registry_entities(self.config_dir, devs, areas).items():
+        for e, why in registry_entities(self.config_dir, devs, areas, integ).items():
             exact.setdefault(e, why)
         wild = sorted(wild)
-        return mt, exact, pats, self._rx(pats), wild, self._rx(wild)
+        return mt, exact, pats, self._rx(pats), wild, self._rx(wild), dynamic
 
     def commit(self, state):
         """Make a state from read() the active filter (on the event loop); True when the filter changed."""
-        mt, exact, pats, excl, wild, wild_rx = state
+        mt, exact, pats, excl, wild, wild_rx, self.dynamic = state
         changed = exact != self.exact or pats != self.excl_pats or wild != self.wild
         self.mtimes, self.exact, self.excl_pats, self.excl = mt, exact, pats, excl
         self.wild, self.wild_rx = wild, wild_rx
@@ -473,6 +529,53 @@ def merge_diff(old, new):
     return out
 
 
+class Throttle:
+    """Throttling state of one panel connection.
+
+    An entity in the throttle list gets at most one update per interval. Updates that come too soon are held and
+    merged (the latest value always wins) and sent by flush() once the interval has passed. The number of held
+    entities is bounded by the throttle list, so a connection can never pile up more than one diff per entity.
+    """
+
+    def __init__(self):
+        self.last, self.pend = {}, {}         # entity -> monotonic time of the last update sent / held diff
+        self.held = self.merged = 0           # updates held back / held updates merged into an earlier one
+
+    def apply(self, new, thr, now):
+        """Throttle a filtered subscribe_entities event in place; returns it."""
+        for e in new.get("a", ()):            # full state replaces whatever was held
+            self.pend.pop(e, None)
+            if e in thr:
+                self.last[e] = now
+        for e in new.get("r", ()):            # removed entity: drop what was held, start fresh if it comes back
+            self.pend.pop(e, None)
+            self.last.pop(e, None)
+        c = new.get("c")
+        if c:
+            for e in [x for x in c if x in thr]:
+                if now - self.last.get(e, -1e9) >= thr[e]:
+                    if e in self.pend:
+                        c[e] = merge_diff(self.pend.pop(e), c[e])
+                    self.last[e] = now
+                else:                         # too soon: hold, merge, send later
+                    self.held += 1
+                    if e in self.pend:
+                        self.merged += 1
+                    self.pend[e] = merge_diff(self.pend.get(e), c.pop(e))
+            if not c:
+                del new["c"]
+        return new
+
+    def flush(self, thr, now):
+        """Held diffs whose interval has passed (or whose throttle was removed); they count as sent."""
+        due = {}
+        for e in list(self.pend):
+            if e not in thr or now - self.last.get(e, 0) >= thr[e]:
+                due[e] = self.pend.pop(e)
+                self.last[e] = now
+        return due
+
+
 def group_wildcards(entities):
     """[(entity, count)] -> {wildcard: [n_entities, n_events]} using the first word of the name."""
     groups = collections.defaultdict(lambda: [0, 0])
@@ -555,6 +658,12 @@ def compute_warnings(app):
             w.append(("warn", f"Dashboard “{d['title']}” has no saved configuration yet (auto-generated). "
                               f"It shows ALL entities, so the filter cannot know which ones are needed. "
                               f"Take control of the dashboard (⋮ → Edit → Take control) and save it."))
+    for name, keys in app["allow"].dynamic.items():
+        effect = ("Entities they show are blocked in include mode." if app["allow"].mode == "include" else
+                  "Entities they show still pass unless the exclude list blocks them.")
+        w.append(("warn", f"Dashboard file {name} has auto-entities filters on {', '.join(keys)}. Which entities "
+                          f"those show is only known at runtime, so the add-on cannot protect them. {effect} "
+                          f"Prefer entity_id wildcards, domain, area, device or integration filters."))
     for e in app["allow"].exact:
         dom = e.partition(".")[0]
         if dom in HEAVY_DOMAINS and "." in e:
@@ -724,7 +833,8 @@ async def ws_proxy(request):
     client = web.WebSocketResponse(max_msg_size=WS_CLIENT_MAX, heartbeat=30)
     await client.prepare(request)
     sub_ids, seen = set(), set()
-    last, pend = {}, {}                                   # throttling: last send time / held diffs per entity
+    throttle = Throttle()
+    app["throttles"].add(throttle)
     stats, ui = app["stats"], app["ui"]
     users = app["users"]
     st = {"filter": False, "user": None, "token": None, "ent": None}
@@ -766,7 +876,17 @@ async def ws_proxy(request):
                                     sub_ids.add(j["id"])
                                     st["ent"] = j["id"]
                                     log(f"ws subscribe  {peer} subscribe_entities id={j['id']}")
-                            except (ValueError, KeyError, AttributeError):
+                            except (ValueError, KeyError, AttributeError, TypeError):
+                                pass
+                        elif sub_ids and "unsubscribe_events" in m.data:
+                            try:
+                                j = json.loads(m.data)
+                                if j.get("type") == "unsubscribe_events" and j.get("subscription") in sub_ids:
+                                    sub_ids.discard(j["subscription"])
+                                    seen.discard(j["subscription"])
+                                    if st["ent"] == j["subscription"]:
+                                        st["ent"] = max(sub_ids) if sub_ids else None
+                            except (ValueError, AttributeError, TypeError):
                                 pass
                         await up.send_str(m.data)
                     elif m.type == WSMsgType.BINARY:
@@ -783,29 +903,10 @@ async def ws_proxy(request):
                 if "a" in ev:
                     app["known"].update(ev["a"])                  # all entity ids that exist in HA (for the UI lists)
                 new = filter_event(ev, app["allow"], [app["counts"], ui["counts"]])
-                thr = app["throttle"]
-                if thr and new:
-                    now = time.monotonic()
-                    for e in new.get("a", ()):
-                        if e in thr:
-                            pend.pop(e, None)
-                            last[e] = now
-                    for e in new.get("r", ()):
-                        pend.pop(e, None)
-                        last.pop(e, None)
-                    c = new.get("c")
-                    if c:
-                        for e in [x for x in c if x in thr]:
-                            if now - last.get(e, -1e9) >= thr[e]:
-                                if e in pend:
-                                    c[e] = merge_diff(pend.pop(e), c[e])
-                                last[e] = now
-                            else:                                  # too soon: hold, merge, send later
-                                pend[e] = merge_diff(pend.get(e), c.pop(e))
-                        if not c:
-                            del new["c"]
+                if new and (app["throttle"] or throttle.pend):
+                    throttle.apply(new, app["throttle"], time.monotonic())
                 n_out = sum(len(new.get(k, ())) for k in "acr")
-                for d in (stats, ui):
+                for d in (stats, ui, app["totals"]):
                     d["in"] += n_in
                     d["out"] += n_out
                 conn["in"] += n_in
@@ -862,23 +963,21 @@ async def ws_proxy(request):
 
             async def flusher():
                 """Send held (throttled) updates once their interval has passed."""
-                try:
-                    while True:
-                        await asyncio.sleep(0.5)
-                        if not pend or st["ent"] is None:
-                            continue
-                        now, thr, due = time.monotonic(), app["throttle"], {}
-                        for e in list(pend):
-                            if e not in thr or now - last.get(e, 0) >= thr[e]:
-                                due[e] = pend.pop(e)
-                                last[e] = now
+                while True:
+                    await asyncio.sleep(0.5)
+                    if not throttle.pend or st["ent"] is None:
+                        continue
+                    try:
+                        due = throttle.flush(app["throttle"], time.monotonic())
                         if due:
-                            for d in (stats, ui, conn):
+                            for d in (stats, ui, conn, app["totals"]):
                                 d["out"] += len(due)
                             await client.send_str(json.dumps(
                                 {"id": st["ent"], "type": "event", "event": {"c": due}}, separators=(",", ":")))
-                except (ConnectionError, RuntimeError):
-                    return
+                    except (ConnectionError, RuntimeError):
+                        return                                     # connection is closing
+                    except Exception as exc:                       # noqa: BLE001 - keep flushing, but say why
+                        warn(f"throttle flush for {peer} failed: {type(exc).__name__}: {exc}")
 
             tasks = [asyncio.ensure_future(c2u()), asyncio.ensure_future(u2c())]
             fl = asyncio.ensure_future(flusher())
@@ -892,7 +991,7 @@ async def ws_proxy(request):
                 exc = None if t.cancelled() else t.exception()
                 if exc is not None:
                     reason = f"{side} closed, then error: {type(exc).__name__}: {exc}"
-                    if not isinstance(exc, (ConnectionError, aiohttp.ClientConnectionResetError)):
+                    if not isinstance(exc, (ConnectionError, CONN_RESET)):
                         traceback.print_exception(exc)
     except aiohttp.ClientError as exc:
         reason = f"upstream error: {exc}"
@@ -904,7 +1003,12 @@ async def ws_proxy(request):
     finally:
         app["clients"].discard(client)
         app["filtered"].discard(client)
+        app["throttles"].discard(throttle)
+        app["throttle_closed"]["held"] += throttle.held
+        app["throttle_closed"]["merged"] += throttle.merged
         await client.close()
+        app["disconnects"][disconnect_cause(app, client, reason)] += 1
+        app["filter_closed"].discard(client)
         log(f"ws disconnect {peer} after {time.time() - t_start:.0f}s ({reason}); "
             f"{'filtered' if st['filter'] else 'passthrough'}; "
             f"entity updates in={conn['in']} forwarded={conn['out']}")
@@ -955,8 +1059,7 @@ async def http_proxy(request):
 async def handler(request):
     app = request.app
     if app["args"].local_only:
-        ip = _ip(request.remote)
-        if ip is None or not (ip.is_private or ip.is_loopback or ip.is_link_local):
+        if not is_local(_ip(request.remote)):
             if time.time() - app["blocked_at"] > 60:                    # one log line per minute at most
                 app["blocked_at"] = time.time()
                 warn(f"refused a connection from public address {request.remote} (local_only is on)")
@@ -992,9 +1095,23 @@ async def apply_changes(app, close_all=False):
         log(f"filter changed: {len(allow.exact)} dashboard entities, {len(allow.wild)} dashboard wildcards, "
             f"{len(allow.excl_pats)} exclude patterns; reconnecting {len(targets)} client(s)")
         log_overlaps(app)
+        app["filter_closed"].intersection_update(app["clients"])
         for c in targets:                     # frontend reconnects and resubscribes -> fresh full state
+            app["filter_closed"].add(c)
             await c.close(code=1012, message=b"filter changed")
     return changed
+
+
+def background(coro, name):
+    """Start a background task; if it ever stops with an error, say so in the log instead of failing silently."""
+    task = asyncio.ensure_future(coro)
+
+    def done(t):
+        if not t.cancelled() and t.exception() is not None:
+            exc = t.exception()
+            warn(f"background task '{name}' stopped: {type(exc).__name__}: {exc}. Restart the add-on if this repeats.")
+    task.add_done_callback(done)
+    return task
 
 
 async def forward_prober(app):
@@ -1104,6 +1221,81 @@ async def report(app, every, top, fast_count, slow_every):
 
 
 # ----------------------------------------------------------------------------- web UI
+def memory_mb():
+    """Resident memory of this process in MB (Linux /proc; elsewhere the peak from getrusage)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return round(peak / (1024 * 1024 if sys.platform == "darwin" else 1024), 1)
+    except (ImportError, OSError):
+        return None
+
+
+def cpu_percent(app):
+    """CPU used by this add-on since the previous sample (at least 5 s apart), in % of one core."""
+    cpu, now = time.process_time(), time.monotonic()
+    prev = app["cpu"]
+    if now - prev["at"] >= 5:
+        prev["pct"] = round(100 * (cpu - prev["cpu"]) / (now - prev["at"]), 1)
+        prev["cpu"], prev["at"] = cpu, now
+    return prev["pct"]
+
+
+async def latency_monitor(app, every=60):
+    """Round trip to Home Assistant (a small static file), every minute."""
+    lat = app["latency"]
+    while True:
+        t0 = time.monotonic()
+        try:
+            async with app["session"].get(app["upstream"] + "/manifest.json",
+                                          timeout=aiohttp.ClientTimeout(total=10)) as r:
+                await r.read()
+            ms = round((time.monotonic() - t0) * 1000)
+            lat["samples"].append(ms)
+            lat["last_ms"], lat["error"] = ms, None
+        except Exception as exc:                          # noqa: BLE001 - reported in the UI
+            lat["last_ms"], lat["error"] = None, type(exc).__name__
+        await asyncio.sleep(every)
+
+
+def disconnect_cause(app, client, reason):
+    if client in app["filter_closed"]:
+        return "filter changed (panel reconnects)"
+    if reason.startswith("client closed"):
+        return "closed by the panel"
+    if reason.startswith("upstream closed"):
+        return "closed by Home Assistant"
+    if reason.startswith("upstream error"):
+        return "Home Assistant unreachable"
+    return "other (reset, error, shutdown)"
+
+
+def monitor_state(app):
+    thr = list(app["throttles"])
+    lat, closed = app["latency"], app["throttle_closed"]
+    samples = list(lat["samples"])
+    return {
+        "uptime_seconds": int(time.monotonic() - app["started"]),
+        "clients": len(app["clients"]), "filtered": len(app["filtered"]),
+        "latency_ms": lat["last_ms"], "latency_error": lat["error"],
+        "latency_avg_ms": round(sum(samples) / len(samples)) if samples else None,
+        "memory_mb": memory_mb(), "cpu_percent": cpu_percent(app),
+        "updates_in": app["totals"]["in"], "forwarded": app["totals"]["out"],
+        "dropped": max(app["totals"]["in"] - app["totals"]["out"], 0),
+        "throttle_held": closed["held"] + sum(t.held for t in thr),
+        "throttle_merged": closed["merged"] + sum(t.merged for t in thr),
+        "throttle_pending": sum(len(t.pend) for t in thr),
+        "disconnects": dict(app["disconnects"].most_common()),
+    }
+
+
 def build_state(app):
     allow, ui, s = app["allow"], app["ui"], app["settings"].data
     secs = max(ui["secs"], 1)
@@ -1149,6 +1341,7 @@ def build_state(app):
         "wildcards": [{"pattern": k, "entities": c, "rate": round(n * 60 / secs, 1)}
                       for k, (c, n) in wild if n * 60 / secs >= min_rate and c > 1][:15],
         "dropped_per_min": round(sum(n for _, n in dropped) * 60 / secs, 1),
+        "monitor": monitor_state(app),
     }
 
 
@@ -1366,10 +1559,18 @@ async def make_app(args):
     app["upstream"] = args.upstream.rstrip("/")
     app["up_host"] = up.netloc
     app["up_ws"] = ("wss" if up.scheme == "https" else "ws") + "://" + up.netloc + "/api/websocket"
-    app["stats"] = {"in": 0, "out": 0}
+    app["stats"] = {"in": 0, "out": 0}                # since the last statistics report
+    app["totals"] = {"in": 0, "out": 0}               # since the add-on started (monitoring)
     app["ui"] = {"in": 0, "out": 0, "secs": 0, "counts": collections.Counter()}
     app["seen"] = {"filtered": 0}
     app["clients"], app["filtered"] = set(), set()
+    app["throttles"] = set()                          # Throttle state of every open connection (monitoring)
+    app["throttle_closed"] = {"held": 0, "merged": 0}  # totals of connections that have closed
+    app["disconnects"] = collections.Counter()
+    app["filter_closed"] = set()                      # connections we closed because the filter changed
+    app["started"] = time.monotonic()
+    app["cpu"] = {"cpu": time.process_time(), "at": time.monotonic(), "pct": None}
+    app["latency"] = {"last_ms": None, "error": None, "samples": collections.deque(maxlen=10)}
     app["users"] = effective_users(app)
     app["user_cache"] = {}
     app["known"] = set()
@@ -1397,10 +1598,11 @@ async def make_app(args):
     app.router.add_route("*", "/{tail:.*}", handler)
 
     async def start_bg(a):
-        asyncio.ensure_future(selftest(a))
-        a["bg"] = [asyncio.ensure_future(forward_prober(a)),
-                   asyncio.ensure_future(report(a, args.report, args.top, args.fast_count, args.slow_report)),
-                   asyncio.ensure_future(reloader(a, args.reload))]
+        a["bg"] = [background(selftest(a), "self-test"),
+                   background(forward_prober(a), "forwarding probe"),
+                   background(report(a, args.report, args.top, args.fast_count, args.slow_report), "statistics report"),
+                   background(reloader(a, args.reload), "reload"),
+                   background(latency_monitor(a), "latency monitor")]
 
     async def stop_bg(a):
         for t in a["bg"]:
@@ -1496,7 +1698,49 @@ def parse_args(argv=None):
         apply_options(args, args.options)
     if not args.upstream:
         ap.error("upstream is required (--upstream or the add-on option)")
+    problem = upstream_problem(args.upstream)
+    if problem:
+        ap.error(f"Home Assistant URL {args.upstream!r}: {problem}")
+    for msg in sanitize_numbers(args):
+        warn(msg)
     return args
+
+
+def upstream_problem(url):
+    """Why the Home Assistant URL cannot work, or None."""
+    try:
+        u = urlsplit(url.strip())
+        port = u.port                                     # raises ValueError for a port outside 0..65535
+    except ValueError as exc:
+        return f"not a valid URL ({exc})"
+    if u.scheme not in ("http", "https"):
+        return "must start with http:// or https://"
+    if not u.hostname:
+        return "has no host name (example: http://homeassistant:8123)"
+    if port == 0:
+        return "port 0 is not valid"
+    if u.path not in ("", "/") or u.query or u.fragment:
+        return "must be only scheme, host and port (example: http://homeassistant:8123)"
+    return None
+
+
+# option -> (attribute, lowest, highest); values outside are clamped with a warning
+NUMBER_LIMITS = {"max_connections": ("max_connections", 1, 200), "top": ("top", 0, 200),
+                 "heavy_per_minute": ("heavy_per_min", 0.1, 100000), "min_per_minute": ("min_per_min", 0, 100000),
+                 "min_per_hour": ("min_per_hr", 0, 10000000), "report interval": ("report", 1, 3600),
+                 "reload interval": ("reload", 1, 3600)}
+
+
+def sanitize_numbers(args):
+    """Clamp numeric settings to sensible limits (the Supervisor checks the add-on options; the command line not)."""
+    msgs = []
+    for name, (attr, lo, hi) in NUMBER_LIMITS.items():
+        v = getattr(args, attr)
+        if v != v or v < lo or v > hi:                     # v != v: NaN
+            new = lo if v != v or v < lo else hi
+            msgs.append(f"{name} = {v} is outside {lo}..{hi}; using {new}")
+            setattr(args, attr, type(lo)(new) if isinstance(v, int) else float(new))
+    return msgs
 
 
 async def start_servers(args):
